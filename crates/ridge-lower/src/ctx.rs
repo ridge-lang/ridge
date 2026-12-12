@@ -264,9 +264,8 @@ pub struct LowerCtx<'tw> {
 
     /// Fully-qualified name of the module being lowered (`""` in unit tests).
     ///
-    /// Keys the version-history lookups that resolve a `migrate` hook's
-    /// ordinal to its runtime hash. The version history itself is read from
-    /// [`Self::workspace`] (`TypedWorkspace::version_history`).
+    /// Tells stdlib modules apart from user modules and keys evidence
+    /// identities for symbols of the module itself.
     pub module_fqn: String,
     /// Stable source module names used in retained evidence identities.
     pub(crate) module_names: FxHashMap<ModuleId, String>,

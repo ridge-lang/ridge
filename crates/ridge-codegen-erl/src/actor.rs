@@ -13,7 +13,7 @@
 //! | `handle_cast/2` | 2 | one clause per handler (all handlers) |
 //! | `handle_info/2` | 2 | DOWN routing when `onDown` is present, else stub |
 //! | `terminate/2` | 2 | `IrTerminate` body when present, else stub |
-//! | `code_change/3` | 3 | `{ridge_migrate_hook, FromHash}` → user hook; else `ridge_rt:apply_code_change/2` |
+//! | `code_change/3` | 3 | delegates to `ridge_rt:apply_code_change/2` |
 //!
 //! ## `start_link/N` wrapper
 //!

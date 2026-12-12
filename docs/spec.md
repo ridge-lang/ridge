@@ -2325,8 +2325,8 @@ Semantics worth knowing before relying on it:
   to its policy and restart budget; the loader does not confirm replacement
   identity or readiness. A replacement starts from its new initializer and
   does not recover the original's state or queued messages. This is failure
-  isolation, not a blue/green deployment. Pure hooks can throw or fail to
-  terminate. Other actors can complete their migrations independently.
+  isolation, not a blue/green deployment. Other actors can complete their
+  migrations independently.
 - **Actor startup boundary.** Ordinary spawns, supervised starts and supervisor
   replacements initialize on one side of the reload boundary. An initializer
   already running rejects the reload before effects. A new initializer before
@@ -2360,8 +2360,8 @@ Semantics worth knowing before relying on it:
   they do not count confirmed replacements. Consumers must accept additive
   JSON fields. CLI summaries label this distinction, including for older reports.
   The legacy `messages_migrated` field is a diagnostic snapshot of node-local
-  record-migration attempts, incremented before each hook. Nested and multi-hop
-  values, failed hooks and later lazy migration prevent interpreting it as
+  record-migration attempts, incremented before each edge runs. Nested and
+  multi-hop values, failed attempts and later lazy migration prevent interpreting it as
   unique messages delivered by this reload. It is not reset at reload boundaries
   or an atomic accounting API. `duration_ms` is the target loader's duration,
   not total CLI latency. See [report fields and compatibility](hot-reload-design.md#actor-outcomes-and-report-compatibility).

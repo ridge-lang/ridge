@@ -604,7 +604,7 @@ fn reload_via_rpc_probe() {
     let _ = node.child.wait();
 }
 
-// ── Migrate hooks and lazy mailbox migration (store fixture) ─────────────────
+// ── Lazy mailbox migration (store fixture) ───────────────────────────────────
 
 /// The store fixture's single source file.
 fn store_source(ws: &common::TempWorkspace) -> std::path::PathBuf {

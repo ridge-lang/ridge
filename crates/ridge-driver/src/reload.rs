@@ -307,8 +307,7 @@ fn build_manifest(
 }
 
 /// One manifest entry per actor whose state shape changed, carrying the
-/// rename instructions the loader cannot derive at runtime plus the hook
-/// dispatch data (old/new state hashes) the loader cannot know at all.
+/// old and new state hashes the loader cannot know on its own.
 fn actor_migrations(
     cs: &ChangeSet,
     id_of: &HashMap<&str, ModuleId>,

@@ -127,8 +127,8 @@ impl ReloadArgs {
 
 /// Execute `ridge reload`.
 ///
-/// Exit status: for `--check`, success only when the report is reloadable
-/// and no scaffold still has holes; for `--node`, success only when the
+/// Exit status: for `--check`, success only when the report is reloadable;
+/// for `--node`, success only when the
 /// node accepted and applied the upgrade.
 ///
 /// # Errors

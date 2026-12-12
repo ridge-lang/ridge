@@ -9,7 +9,6 @@
 pub mod check;
 pub mod diff;
 pub mod render;
-pub mod scaffold;
 pub mod snapshot;
 
 // The history a snapshot carries, re-exported so snapshot consumers (the

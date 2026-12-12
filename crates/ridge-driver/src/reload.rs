@@ -205,7 +205,7 @@ pub fn plan_reload(
     let new_snapshot = extract_snapshot(&artefacts.resolved, &artefacts.typed, Some(old_snapshot));
     let cs = diff(old_snapshot, &new_snapshot);
     let report = ridge_reload::check::check(&cs);
-    if !report.is_reloadable() || report.has_holes() {
+    if !report.is_reloadable() {
         return Ok(ReloadPlan {
             report,
             new_snapshot,

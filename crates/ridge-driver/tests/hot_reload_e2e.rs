@@ -873,6 +873,14 @@ fn join_streamed(mut node: StreamedNode) -> (Vec<String>, String) {
     (lines, stderr)
 }
 
+/// Remove one field from the store fixture's `Note`, in the type and in the
+/// state's initial value: a change the reload derives by dropping it.
+fn drop_note_field(src: &str, field: &str) -> String {
+    let value = if field == "tag" { "t" } else { "m" };
+    src.replace(&format!(", {field}: Text"), "")
+        .replace(&format!(", {field} = \"{value}\""), "")
+}
+
 /// Edit + recompile + plan, writing the manifest the node polls for; the
 /// plan's old snapshot is supplied explicitly (multi-apply flows rebase it).
 fn apply_store_edit(
@@ -943,7 +951,7 @@ fn assert_mailbox_record_migration(startup_delay_ms: u64) {
          H = {{ridge_handle, Pid, _}} = ridge_rt:spawn_actor('{actor}', [], []),\n\
          H1 = maps:get('Note', '{parent}':'__ridge_record_versions'()),\n\
          ok = sys:suspend(Pid),\n\
-         ok = ridge_rt:send_op(H, {{store, #{{'__ridge_v' => {{'{parent}', 'Note', H1}}, text => <<\"hello\">>}}}}),\n\
+         ok = ridge_rt:send_op(H, {{store, #{{'__ridge_v' => {{'{parent}', 'Note', H1}}, text => <<\"hello\">>, tag => <<\"t\">>, mood => <<\"m\">>}}}}),\n\
          io:format(\"READY~n\"),\n\
          W = fun W() -> case filelib:is_file(\"{manifest_fwd}\") of true -> ok; false -> timer:sleep(50), W() end end,\n\
          W(),\n\
@@ -954,15 +962,15 @@ fn assert_mailbox_record_migration(startup_delay_ms: u64) {
          halt(0).",
     );
     let node = spawn_streamed(&beam_dir, &eval);
-    apply_store_edit(&snap, &ws, |src| src.replace("text", "body"));
+    apply_store_edit(&snap, &ws, |src| drop_note_field(src, "tag"));
     let (lines, _stderr) = join_streamed(node);
     let out = lines.join("\n");
     assert!(out.contains("APPLY={ok,"), "{out}");
     assert!(
-        out.contains("body => <<\"hello\">>"),
+        out.contains("text => <<\"hello\">>"),
         "stale note migrated at receive: {out}"
     );
-    assert!(!out.contains("text =>"), "old field name gone: {out}");
+    assert!(!out.contains("tag =>"), "dropped field gone: {out}");
     let migrated = lines
         .iter()
         .find_map(|l| l.strip_prefix("MIGRATED="))
@@ -997,7 +1005,7 @@ fn reload_migrates_record_chain_across_two_reloads() {
          H = {{ridge_handle, Pid, _}} = ridge_rt:spawn_actor('{actor}', [], []),\n\
          H1 = maps:get('Note', '{parent}':'__ridge_record_versions'()),\n\
          ok = sys:suspend(Pid),\n\
-         ok = ridge_rt:send_op(H, {{store, #{{'__ridge_v' => {{'{parent}', 'Note', H1}}, text => <<\"first\">>}}}}),\n\
+         ok = ridge_rt:send_op(H, {{store, #{{'__ridge_v' => {{'{parent}', 'Note', H1}}, text => <<\"first\">>, tag => <<\"t\">>, mood => <<\"m\">>}}}}),\n\
          io:format(\"READY~n\"),\n\
          W = fun W() -> case filelib:is_file(\"{manifest_fwd}\") of true -> ok; false -> timer:sleep(50), W() end end,\n\
          D = fun D() -> case filelib:is_file(\"{manifest_fwd}\") of true -> timer:sleep(50), D(); false -> ok end end,\n\
@@ -1006,7 +1014,7 @@ fn reload_migrates_record_chain_across_two_reloads() {
          io:format(\"APPLY1=~p~n\", [R1]),\n\
          io:format(\"GOT1=~p~n\", [ridge_rt:ask(H, {{get}}, 5000)]),\n\
          ok = sys:suspend(Pid),\n\
-         ok = ridge_rt:send_op(H, {{store, #{{'__ridge_v' => {{'{parent}', 'Note', H1}}, text => <<\"second\">>}}}}),\n\
+         ok = ridge_rt:send_op(H, {{store, #{{'__ridge_v' => {{'{parent}', 'Note', H1}}, text => <<\"second\">>, tag => <<\"t\">>, mood => <<\"m\">>}}}}),\n\
          D(), W(),\n\
          R2 = ridge_loader:apply(\"{manifest_fwd}\", ridge_loader:current_version()),\n\
          io:format(\"APPLY2=~p~n\", [R2]),\n\
@@ -1015,7 +1023,7 @@ fn reload_migrates_record_chain_across_two_reloads() {
     );
     let mut node = spawn_streamed(&beam_dir, &eval);
     // First reload: text → body.
-    apply_store_edit(&snap_v1, &ws, |src| src.replace("text", "body"));
+    apply_store_edit(&snap_v1, &ws, |src| drop_note_field(src, "tag"));
     wait_marker(&mut node, "GOT1=", std::time::Duration::from_secs(60));
     // Rebase: the on-disk snapshot is v2's now. Clear the manifest so the
     // node's deletion-poll re-arms, then apply the second edit (body → title).
@@ -1024,7 +1032,7 @@ fn reload_migrates_record_chain_across_two_reloads() {
     )
     .expect("parse v2 snapshot");
     std::fs::remove_file(&manifest).expect("clear manifest");
-    apply_store_edit(&snap_v2, &ws, |src| src.replace("body", "title"));
+    apply_store_edit(&snap_v2, &ws, |src| drop_note_field(src, "mood"));
     let (lines, _stderr) = join_streamed(node);
     let out = lines.join("\n");
     assert!(
@@ -1033,11 +1041,18 @@ fn reload_migrates_record_chain_across_two_reloads() {
     );
     assert!(out.contains("GOT1="), "{out}");
     // The second message rode BOTH upgrades with its v1 tag and landed as v3.
+    let got2 = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("GOT2="))
+        .expect("GOT2 marker");
     assert!(
-        out.contains("title => <<\"second\">>"),
+        got2.contains("text => <<\"second\">>"),
         "v1-tagged message reached v3 shape: {out}"
     );
-    assert!(!out.contains("text => <<\"second\">>"), "{out}");
+    assert!(
+        !got2.contains("tag =>") && !got2.contains("mood =>"),
+        "both dropped fields are gone: {out}"
+    );
 }
 
 #[test]
@@ -1064,7 +1079,7 @@ fn reload_drops_non_migratable_and_unknown_hash_messages() {
          R = ridge_loader:apply(\"{manifest_fwd}\", <<\"{base}\">>),\n\
          io:format(\"APPLY=~p~n\", [R]),\n\
          Before = ridge_rt:migration_count(),\n\
-         Bad = #{{'__ridge_v' => {{'{parent}', 'Note', 999999999}}, text => <<\"x\">>}},\n\
+         Bad = #{{'__ridge_v' => {{'{parent}', 'Note', 999999999}}, text => <<\"x\">>, tag => <<\"t\">>, mood => <<\"m\">>}},\n\
          ok = ridge_rt:send_op(H, {{store, Bad}}),\n\
          Got = ridge_rt:ask(H, {{get}}, 5000),\n\
          io:format(\"GOT=~p~n\", [Got]),\n\
@@ -1073,7 +1088,7 @@ fn reload_drops_non_migratable_and_unknown_hash_messages() {
          halt(0).",
     );
     let node = spawn_streamed(&beam_dir, &eval);
-    apply_store_edit(&snap, &ws, |src| src.replace("text", "body"));
+    apply_store_edit(&snap, &ws, |src| drop_note_field(src, "tag"));
     let (lines, stderr) = join_streamed(node);
     let out = lines.join("\n");
     assert!(out.contains("APPLY={ok,"), "{out}");
@@ -1398,13 +1413,13 @@ fn reload_drop_structured_mode_emits_json() {
          W(),\n\
          R = ridge_loader:apply(\"{manifest_fwd}\", <<\"{base}\">>),\n\
          io:format(\"APPLY=~p~n\", [R]),\n\
-         Bad = #{{'__ridge_v' => {{'{parent}', 'Note', 999999999}}, text => <<\"x\">>}},\n\
+         Bad = #{{'__ridge_v' => {{'{parent}', 'Note', 999999999}}, text => <<\"x\">>, tag => <<\"t\">>, mood => <<\"m\">>}},\n\
          ok = ridge_rt:send_op(H, {{store, Bad}}),\n\
          io:format(\"GOT=~p~n\", [ridge_rt:ask(H, {{get}}, 5000)]),\n\
          halt(0).",
     );
     let node = spawn_streamed(&beam_dir, &eval);
-    apply_store_edit(&snap, &ws, |src| src.replace("text", "body"));
+    apply_store_edit(&snap, &ws, |src| drop_note_field(src, "tag"));
     let (lines, stderr) = join_streamed(node);
     let out = lines.join("\n");
     assert!(out.contains("APPLY={ok,"), "{out}");

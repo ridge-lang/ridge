@@ -419,13 +419,17 @@ fn emit_record_migrations_fn(
             if entry.hash == rm.version || covered_hashes.contains(&entry.hash) {
                 continue; // Current shape, or an edge for this hash already exists.
             }
-            let Some((renames, removed)) = derive_plan(&entry.shape, &current_shape) else {
-                continue; // Holes are not derivable — a chain gap by design.
-            };
+            // The same derivation the reload check uses: only removals are
+            // carried over, and a rename is never inferred. Anything else is
+            // a chain gap by design; the check has already refused it.
+            let delta = ridge_types::history::field_delta(&entry.shape, &current_shape);
+            if !delta.record_derivable() {
+                continue;
+            }
             covered_hashes.push(entry.hash);
             entries.push(migration_entry(
                 entry.hash,
-                derived_migration_fun(rm, &renames, &removed),
+                derived_migration_fun(rm, &delta.removed),
             ));
         }
     }
@@ -483,52 +487,9 @@ fn current_rendered_shape(
         .unwrap_or_default()
 }
 
-/// A derived migration plan: field renames `(old, new)` plus dropped fields.
-type MigrationPlan = (Vec<(String, String)>, Vec<String>);
-
-/// The mechanical migration plan from an old shape to the current one,
-/// mirroring the scaffold's rename heuristic: a field present in both with
-/// the same type keeps its value; exactly one removal + one addition with
-/// the same type is a rename; removals drop. Any other addition or retype is
-/// a hole — NOT derivable — and the whole edge is a chain gap by design
-/// (`None`).
-fn derive_plan(old: &[(String, String)], new: &[(String, String)]) -> Option<MigrationPlan> {
-    let removed: Vec<&(String, String)> = old
-        .iter()
-        .filter(|(n, _)| !new.iter().any(|(nn, _)| nn == n))
-        .collect();
-    let added: Vec<&(String, String)> = new
-        .iter()
-        .filter(|(n, _)| !old.iter().any(|(on, _)| on == n))
-        .collect();
-    // Retyped field (same name, different rendered type): not derivable.
-    if old
-        .iter()
-        .any(|(n, t)| new.iter().any(|(nn, nt)| nn == n && nt != t))
-    {
-        return None;
-    }
-    match (removed.as_slice(), added.as_slice()) {
-        ([], []) => Some((vec![], vec![])),
-        ([(on, _)], []) => Some((vec![], vec![on.clone()])),
-        ([(on, ot)], [(nn, nt)]) if ot == nt => Some((vec![(on.clone(), nn.clone())], vec![])),
-        _ => None,
-    }
-}
-
-/// `fun(V_Old) -> call 'ridge_rt':'derive_record_migration'(V_Old, Renames, Removed, NewTag)`
-fn derived_migration_fun(
-    rm: &crate::record_meta::RecordMeta,
-    renames: &[(String, String)],
-    removed: &[String],
-) -> CErlExpr {
+/// `fun(V_Old) -> call 'ridge_rt':'derive_record_migration'(V_Old, Removed, NewTag)`
+fn derived_migration_fun(rm: &crate::record_meta::RecordMeta, removed: &[String]) -> CErlExpr {
     let atom = |s: &str| CErlExpr::Lit(CErlLit::Atom(CErlAtom(s.into())));
-    let rename_list = CErlExpr::ListLit(
-        renames
-            .iter()
-            .map(|(f, t)| CErlExpr::Tuple(vec![atom(f), atom(t)]))
-            .collect(),
-    );
     let removed_list = CErlExpr::ListLit(removed.iter().map(|f| atom(f)).collect());
     let tag = CErlExpr::Tuple(vec![
         atom(&rm.fqn),
@@ -541,12 +502,7 @@ fn derived_migration_fun(
         body: Box::new(CErlExpr::Call {
             module: CErlAtom("ridge_rt".into()),
             fn_name: CErlAtom("derive_record_migration".into()),
-            args: vec![
-                CErlExpr::Var(CErlVar("V_Old".into())),
-                rename_list,
-                removed_list,
-                tag,
-            ],
+            args: vec![CErlExpr::Var(CErlVar("V_Old".into())), removed_list, tag],
         }),
     }
 }
@@ -1178,6 +1134,51 @@ mod tests {
             }],
         );
         (m, ws)
+    }
+
+    /// The `__ridge_record_migrations` fn text for `User` (current shape
+    /// `{ name: Text }`) with one history entry of the given shape.
+    fn migrations_text_for_old_shape(old: &[(&str, &str)]) -> String {
+        use ridge_types::history::VersionEntry;
+        let (m, mut ws) = fixture_workspace_with_user_record(vec![]);
+        ws.version_history.records.insert(
+            ("app.models".to_owned(), "User".to_owned()),
+            vec![VersionEntry {
+                ordinal: 1,
+                hash: 555,
+                shape: old
+                    .iter()
+                    .map(|(n, t)| ((*n).to_owned(), (*t).to_owned()))
+                    .collect(),
+            }],
+        );
+        let module = lower_module_all_named(&m, &ws, "ridge_app_models")
+            .expect("lower")
+            .0;
+        let f = module
+            .fns
+            .iter()
+            .find(|f| f.name.0 == "__ridge_record_migrations")
+            .expect("migrations fn");
+        format!("{f:?}")
+    }
+
+    #[test]
+    fn derived_edge_for_two_removed_fields() {
+        let text =
+            migrations_text_for_old_shape(&[("name", "Text"), ("age", "Int"), ("nick", "Text")]);
+        assert!(text.contains("555"), "edge keyed by the old hash: {text}");
+        assert!(text.contains("derive_record_migration"), "{text}");
+        assert!(
+            text.contains("\"age\"") && text.contains("\"nick\""),
+            "both drops: {text}"
+        );
+    }
+
+    #[test]
+    fn no_derived_edge_for_rename_shaped_change() {
+        let text = migrations_text_for_old_shape(&[("full_name", "Text")]);
+        assert!(!text.contains("555"), "a rename is never guessed: {text}");
     }
 
     #[test]

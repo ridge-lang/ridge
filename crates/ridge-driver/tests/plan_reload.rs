@@ -96,7 +96,38 @@ fn retyped_state_field_yields_no_manifest() {
             .replace("on count () -> Int =", "on count () -> Text =")
     });
     assert!(plan.manifest.is_none());
-    assert!(plan.report.has_holes());
+    assert!(!plan.report.is_reloadable());
+}
+
+#[test]
+fn rename_shaped_state_change_yields_no_manifest() {
+    // `count` disappears and `total` of the same type appears. That is what a
+    // rename looks like, but it is never treated as one: the plan refuses, so
+    // both `ridge reload --node` and the dev loop (which share this planner)
+    // say why instead of starting `total` at 0 behind the user's back.
+    let ws = common::make_counter_workspace();
+    let plan = plan_after_edit(&ws, |src| {
+        src.replace("state count: Int = 0", "state total: Int = 0")
+            .replace("count <- count + 1", "total <- total + 1")
+            .replace("        count\n", "        total\n")
+    });
+    assert!(plan.manifest.is_none());
+    assert!(!plan.report.is_reloadable());
+    let reasons: Vec<String> = plan
+        .report
+        .verdicts
+        .iter()
+        .filter_map(|v| match &v.verdict {
+            ridge_driver::reload::Verdict::Incompatible { reason } => Some(reason.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        reasons.iter().any(|r| r.contains(
+            "lost state `count` and gained `total` of the same type; renames are not carried over"
+        )),
+        "{reasons:?}"
+    );
 }
 
 #[test]

@@ -440,6 +440,31 @@ fn reload_release_check_uses_selected_snapshot_and_explicit_override() {
 }
 
 #[test]
+fn reload_check_explains_a_rename_shaped_state_change() {
+    if !otp_available() {
+        return;
+    }
+    let ws = make_workspace("Counter", COUNTER_SRC);
+    build_and_find_beams(&ws);
+    write_file(
+        &ws.path,
+        "apps/demo/src/Counter.ridge",
+        &COUNTER_SRC
+            .replace("state count: Int = 0", "state total: Int = 0")
+            .replace("count <- count + 1", "total <- total + 1")
+            .replace("        count\n", "        total\n"),
+    );
+    ridge_cmd()
+        .args(["reload", "--check"])
+        .current_dir(&ws.path)
+        .assert()
+        .failure()
+        .stdout(predicates::str::contains(
+            "lost state `count` and gained `total` of the same type; renames are not carried over",
+        ));
+}
+
+#[test]
 fn reload_release_preserves_other_profile_and_uses_release_history() {
     if !otp_available() {
         return;

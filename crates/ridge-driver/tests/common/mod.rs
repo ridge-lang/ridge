@@ -127,7 +127,7 @@ pub fn make_counter_workspace() -> TempWorkspace {
 pub fn make_store_workspace() -> TempWorkspace {
     make_workspace(
         "Store",
-        "pub type Note = { text: Text }\n\nactor Store =\n    state note: Note = Note { text = \"init\" }\n\n    on store (n: Note) =\n        note <- n\n\n    on get () -> Note =\n        note\n",
+        "pub type Note = { text: Text, tag: Text, mood: Text }\n\nactor Store =\n    state note: Note = Note { text = \"init\", tag = \"t\", mood = \"m\" }\n\n    on store (n: Note) =\n        note <- n\n\n    on get () -> Note =\n        note\n",
     )
 }
 

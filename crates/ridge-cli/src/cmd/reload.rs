@@ -541,10 +541,6 @@ pub(crate) fn print_reload_rejection(report: &CheckReport) {
                 auto += 1;
                 println!("auto-migrate    {target}: {note}");
             }
-            Verdict::CompatibleViaMigration { note } => {
-                auto += 1;
-                println!("migrate-hook    {target}: {note}");
-            }
             Verdict::RequiresMigration { scaffold, .. } => {
                 migrate += 1;
                 println!(

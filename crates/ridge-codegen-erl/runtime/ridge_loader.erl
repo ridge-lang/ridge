@@ -514,7 +514,6 @@ do_apply(Mf, Started, LoadFun, LoadCtx, Opts) ->
                 {binary_to_atom(F), binary_to_atom(T)}
                 || [F, T] <- maps:get(<<"renames">>, A)
             ],
-            migrate_hook => maps:get(<<"migrate_hook">>, A, false),
             old_state_hash => maps:get(<<"old_state_hash">>, A, 0)
         }
         || A <- ActorMigs0
@@ -1073,25 +1072,16 @@ migrate_actors(Pids, ActorMigs, OldFieldsByMod) ->
             [] ->
                 {Mig, Rst};
             [Entry] ->
-                Extra = case maps:get(migrate_hook, Entry, false) of
-                    true ->
-                        %% The actor's new code carries user migrate hooks:
-                        %% code_change dispatches on the OLD state-shape hash
-                        %% and the hook takes precedence over automatic
-                        %% rename/default instructions.
-                        {ridge_migrate_hook, maps:get(old_state_hash, Entry, 0)};
-                    false ->
-                        NewFields = M:'__ridge_state_fields'(),
-                        Defaults = M:'__ridge_state_defaults'(),
-                        OldFields = maps:get(M, OldFieldsByMod, []),
-                        Added = [F || F <- NewFields, not lists:member(F, OldFields)],
-                        {ridge_migrate, #{
-                            renames => maps:get(renames, Entry),
-                            added => Added,
-                            fields => NewFields,
-                            defaults => Defaults
-                        }}
-                end,
+                NewFields = M:'__ridge_state_fields'(),
+                Defaults = M:'__ridge_state_defaults'(),
+                OldFields = maps:get(M, OldFieldsByMod, []),
+                Added = [F || F <- NewFields, not lists:member(F, OldFields)],
+                Extra = {ridge_migrate, #{
+                    renames => maps:get(renames, Entry),
+                    added => Added,
+                    fields => NewFields,
+                    defaults => Defaults
+                }},
                 case migrate_actor(P, M, Extra) of
                     ok -> {[P | Mig], Rst};
                     {fallback, Failure} -> {Mig, [Failure | Rst]}

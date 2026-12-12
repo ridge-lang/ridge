@@ -122,10 +122,6 @@ pub struct ActorMigration {
     pub beam: String,
     /// `[from, to]` state-field renames, from the rename heuristic.
     pub renames: Vec<[String; 2]>,
-    /// The actor's NEW source declares `migrate` members: the loader sends
-    /// `{ridge_migrate_hook, old_state_hash}` instead of `{ridge_migrate, _}`.
-    #[serde(default)]
-    pub migrate_hook: bool,
     /// State shape hash of the OLD build (the FROM edge key the generated
     /// `code_change` clause matches). Narrowed to the signed two's-complement
     /// representation the runtime tags carry, so the JSON value round-trips
@@ -342,13 +338,12 @@ fn actor_migrations(
                     _ => None,
                 })
                 .collect();
-            let (old_hash, new_hash, hook) = actor_hash_info(old_snapshot, new_snapshot, fqn, name);
+            let (old_hash, new_hash) = actor_hash_info(old_snapshot, new_snapshot, fqn, name);
             if let Some(id) = id_of.get(fqn.as_str()) {
                 if let Ok(beam) = beam_name_for_fqn(fqn, *id) {
                     out.push(ActorMigration {
                         beam: format!("{beam}_{}", name.to_lowercase()),
                         renames,
-                        migrate_hook: hook,
                         old_state_hash: old_hash,
                         new_state_hash: new_hash,
                     });
@@ -359,37 +354,30 @@ fn actor_migrations(
     out
 }
 
-/// `(old hash, new hash, hook?)` for one actor from the two snapshots.
+/// `(old hash, new hash)` for one actor from the two snapshots.
 ///
-/// A pre-history snapshot carries hash 0 — the loader still sends the hook
-/// form when `hook` is set; a zero old-hash simply matches no clause and the
-/// actor resumes on old state with a loud error (the existing failure
-/// semantics for an unmigratable actor).
+/// A pre-history snapshot carries hash 0.
 fn actor_hash_info(
     old: &WorkspaceSnapshot,
     new: &WorkspaceSnapshot,
     fqn: &str,
     name: &str,
-) -> (i64, i64, bool) {
-    let lookup = |snap: &WorkspaceSnapshot| -> Option<(u64, bool)> {
+) -> (i64, i64) {
+    let lookup = |snap: &WorkspaceSnapshot| -> Option<u64> {
         match snap.modules.get(fqn)?.symbols.get(name)? {
-            ridge_reload::snapshot::SymbolSnapshot::Actor {
-                hash,
-                migrate_edges,
-                ..
-            } => Some((*hash, !migrate_edges.is_empty())),
+            ridge_reload::snapshot::SymbolSnapshot::Actor { hash, .. } => Some(*hash),
             _ => None,
         }
     };
-    let (old_hash, _) = lookup(old).unwrap_or((0, false));
-    let (new_hash, hook) = lookup(new).unwrap_or((0, false));
+    let old_hash = lookup(old).unwrap_or(0);
+    let new_hash = lookup(new).unwrap_or(0);
     // The runtime matches these against signed tag values: narrow to the same
     // two's-complement representation the code generator emits.
     #[allow(clippy::cast_possible_wrap)]
     let old_narrowed = old_hash as i64;
     #[allow(clippy::cast_possible_wrap)]
     let new_narrowed = new_hash as i64;
-    (old_narrowed, new_narrowed, hook)
+    (old_narrowed, new_narrowed)
 }
 
 /// Read the profile's stored snapshot, if it exists and parses.

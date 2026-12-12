@@ -117,28 +117,7 @@ fn retyped_state_field_yields_no_manifest() {
 }
 
 #[test]
-fn actor_with_migrate_hook_produces_hook_manifest_entry() {
-    let ws = common::make_counter_workspace();
-    let plan = plan_after_edit(&ws, |src| {
-        src.replace(
-            "state count: Int = 0",
-            "state count: Int = 0\n    state step: Int = 1\n    migrate (old: Counter@1) -> Counter =\n        { count = old.count, step = 1 }",
-        )
-    });
-    let manifest = plan.manifest.expect("hook edit must be reloadable");
-    let actor = manifest.actors.first().expect("actor entry");
-    assert!(actor.migrate_hook, "hook dispatch requested: {actor:?}");
-    assert_ne!(actor.old_state_hash, 0);
-    assert_ne!(actor.new_state_hash, 0);
-    assert_ne!(actor.old_state_hash, actor.new_state_hash);
-    assert!(
-        actor.renames.is_empty(),
-        "hooks carry no rename instructions"
-    );
-}
-
-#[test]
-fn automatic_migration_keeps_hook_flag_off() {
+fn automatic_migration_carries_state_hashes() {
     let ws = common::make_counter_workspace();
     let plan = plan_after_edit(&ws, |src| {
         src.replace(
@@ -153,5 +132,7 @@ fn automatic_migration_keeps_hook_flag_off() {
         .first()
         .expect("actor")
         .clone();
-    assert!(!actor.migrate_hook);
+    assert_ne!(actor.old_state_hash, 0);
+    assert_ne!(actor.new_state_hash, 0);
+    assert_ne!(actor.old_state_hash, actor.new_state_hash);
 }

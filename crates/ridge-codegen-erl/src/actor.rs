@@ -103,7 +103,7 @@ pub(crate) fn lower_actor(
     let init_params_count = actor.init.as_ref().map_or(0, |i| i.params.len());
     let start_link_arity = u32::try_from(init_params_count).unwrap_or(0);
 
-    let mut exports = vec![
+    let exports = vec![
         CErlExport {
             name: CErlAtom("start_link".into()),
             arity: start_link_arity,
@@ -153,14 +153,6 @@ pub(crate) fn lower_actor(
             arity: 0,
         },
     ];
-    // Actors with `migrate` members also export the hook dispatcher that
-    // `code_change/3` calls for `{ridge_migrate_hook, FromHash}`.
-    if !actor.migrations.is_empty() {
-        exports.push(CErlExport {
-            name: CErlAtom("__ridge_migrate_hook".into()),
-            arity: 2,
-        });
-    }
 
     // ── Attributes ────────────────────────────────────────────────────────────
     // §6: capabilities emitted as metadata comment only (Model B erasure).
@@ -183,21 +175,13 @@ pub(crate) fn lower_actor(
         emit_handle_cast(actor, fn_arity, parent_beam_name, tables),
         emit_handle_info(actor, fn_arity, parent_beam_name, tables),
         emit_terminate(actor, fn_arity, parent_beam_name, tables),
-        Ok(emit_code_change(actor)),
+        Ok(emit_code_change()),
         emit_state_defaults_fn(actor, &initializer_scope),
         Ok(emit_state_fields_fn(actor)),
         Ok(emit_mailbox_config_fn(actor)),
         Ok(emit_state_version_fn(actor)),
     ];
     let mut fns = fns_results.into_iter().collect::<Result<Vec<_>, _>>()?;
-    if !actor.migrations.is_empty() {
-        fns.push(emit_migrate_hook_fn(
-            actor,
-            fn_arity,
-            parent_beam_name,
-            tables,
-        )?);
-    }
 
     // §4.28: doc comment as annotation.
     // We add it as an attribute annotation rather than a function annotation
@@ -711,16 +695,12 @@ fn emit_terminate(
     })
 }
 
-/// `code_change/3` — hook dispatch over the runtime helper.
+/// `code_change/3` — delegation to the runtime helper.
 ///
-/// Without user `migrate` members this is the plain delegation to
-/// `ridge_rt:apply_code_change/2`. With them, the extra form
-/// `{ridge_migrate_hook, FromHash}` — which the loader sends ONLY for hook
-/// actors, per the manifest — dispatches to the generated
-/// `'__ridge_migrate_hook'/2`; any other `Extra` still delegates, so
-/// automatic additive/rename instructions keep working for the same actor
-/// and the hook takes precedence only when the loader chooses it.
-fn emit_code_change(actor: &IrActor) -> CErlFn {
+/// The loader passes the migration instructions as `Extra`;
+/// `ridge_rt:apply_code_change/2` drops removed state fields and fills added
+/// ones from their declared initial values.
+fn emit_code_change() -> CErlFn {
     let params = vec![
         CErlVar("_V_OldVsn".into()),
         CErlVar("V_CcState".into()),
@@ -734,115 +714,17 @@ fn emit_code_change(actor: &IrActor) -> CErlFn {
             CErlExpr::Var(CErlVar("V_Extra".into())),
         ],
     };
-    let body_expr = if actor.migrations.is_empty() {
-        delegate
-    } else {
-        let hook_clause = crate::core_ast::CErlClause {
-            pattern: crate::core_ast::CErlPat::Tuple(vec![
-                crate::core_ast::CErlPat::Lit(CErlLit::Atom(CErlAtom("ridge_migrate_hook".into()))),
-                crate::core_ast::CErlPat::Var(CErlVar("V_FromHash".into())),
-            ]),
-            guard: CErlExpr::Lit(CErlLit::Atom(CErlAtom("true".into()))),
-            body: CErlExpr::Tuple(vec![
-                CErlExpr::Lit(CErlLit::Atom(CErlAtom("ok".into()))),
-                CErlExpr::Apply {
-                    callee: Box::new(CErlExpr::LocalFnRef {
-                        name: CErlAtom("__ridge_migrate_hook".into()),
-                        arity: 2,
-                    }),
-                    args: vec![
-                        CErlExpr::Var(CErlVar("V_FromHash".into())),
-                        CErlExpr::Var(CErlVar("V_CcState".into())),
-                    ],
-                },
-            ]),
-        };
-        let fallback_clause = crate::core_ast::CErlClause {
-            pattern: crate::core_ast::CErlPat::Wild,
-            guard: CErlExpr::Lit(CErlLit::Atom(CErlAtom("true".into()))),
-            body: delegate,
-        };
-        CErlExpr::Case {
-            scrutinee: Box::new(CErlExpr::Var(CErlVar("V_Extra".into()))),
-            clauses: vec![hook_clause, fallback_clause],
-        }
-    };
     CErlFn {
         name: CErlAtom("code_change".into()),
         arity: 3,
         anns: vec![CErlAnn(
-            "%% gen_server:code_change/3 — {ridge_migrate_hook, FromHash} dispatches to the user migrate hook; anything else delegates to ridge_rt:apply_code_change/2".into(),
+            "%% gen_server:code_change/3 — delegates to ridge_rt:apply_code_change/2".into(),
         )],
         body: CErlExpr::Fun {
             params,
-            body: Box::new(body_expr),
+            body: Box::new(delegate),
         },
     }
-}
-
-/// `'__ridge_migrate_hook'/2` — one clause per version edge, keyed by the
-/// FROM hash literal the loader passes in `{ridge_migrate_hook, FromHash}`.
-/// A hash with no edge raises `ridge_no_migration_edge`: `sys:change_code`
-/// then reports the migration as failed and the loader resumes the actor on
-/// its old state with a loud error (current failure semantics).
-fn emit_migrate_hook_fn(
-    actor: &IrActor,
-    fn_arity: &FxHashMap<String, LocalShape>,
-    parent_beam_name: &str,
-    tables: &CodegenTables,
-) -> Result<CErlFn, CodegenError> {
-    let mut clauses: Vec<crate::core_ast::CErlClause> = Vec::new();
-    for mig in &actor.migrations {
-        let Some(from_hash) = mig.from_hash else {
-            continue; // Typecheck already reported the unknown edge; no clause for it.
-        };
-        let param = ridge_ir::IrParam {
-            name: mig.param_name.clone(),
-            ty: ridge_types::Type::Error, // Erased at codegen.
-            span: mig.span,
-        };
-        let mut scope =
-            LocalScope::with_actor_parent(fn_arity.clone(), actor.module, parent_beam_name);
-        scope.tables = tables.clone();
-        let fun = crate::expr::lower_lambda(&[param], &mig.body, &scope)?;
-        clauses.push(crate::core_ast::CErlClause {
-            pattern: crate::core_ast::CErlPat::Lit(
-                #[allow(clippy::cast_possible_wrap)]
-                CErlLit::Int(from_hash as i64),
-            ),
-            guard: CErlExpr::Lit(CErlLit::Atom(CErlAtom("true".into()))),
-            body: CErlExpr::Apply {
-                callee: Box::new(fun),
-                args: vec![CErlExpr::Var(CErlVar("V_Old".into()))],
-            },
-        });
-    }
-    clauses.push(crate::core_ast::CErlClause {
-        pattern: crate::core_ast::CErlPat::Wild,
-        guard: CErlExpr::Lit(CErlLit::Atom(CErlAtom("true".into()))),
-        body: CErlExpr::Call {
-            module: CErlAtom("erlang".into()),
-            fn_name: CErlAtom("error".into()),
-            args: vec![CErlExpr::Tuple(vec![
-                CErlExpr::Lit(CErlLit::Atom(CErlAtom("ridge_no_migration_edge".into()))),
-                CErlExpr::Var(CErlVar("V_FromHash".into())),
-            ])],
-        },
-    });
-    Ok(CErlFn {
-        name: CErlAtom("__ridge_migrate_hook".into()),
-        arity: 2,
-        anns: vec![CErlAnn(
-            "%% User migrate hooks keyed by FROM state-shape hash (called by code_change/3)".into(),
-        )],
-        body: CErlExpr::Fun {
-            params: vec![CErlVar("V_FromHash".into()), CErlVar("V_Old".into())],
-            body: Box::new(CErlExpr::Case {
-                scrutinee: Box::new(CErlExpr::Var(CErlVar("V_FromHash".into()))),
-                clauses,
-            }),
-        },
-    })
 }
 
 /// `'__ridge_state_fields'/0` — the declared state field names in source
@@ -1128,28 +1010,13 @@ mod tests {
         }
     }
 
-    /// An actor with the given state fields and no migrate hooks.
+    /// An actor with the given state fields.
     fn test_actor_with_state(fields: &[&str]) -> IrActor {
         make_actor(
             "Counter",
             vec![],
             fields.iter().map(|f| make_state_field(f, None)).collect(),
         )
-    }
-
-    /// An actor with the given state fields and one migrate hook keyed by
-    /// `from_hash`.
-    fn test_actor_with_migration(fields: &[&str], from_hash: u64) -> IrActor {
-        let mut actor = test_actor_with_state(fields);
-        actor.migrations = vec![ridge_ir::item::IrMigration {
-            owner: TyConId(0),
-            from_ordinal: 1,
-            from_hash: Some(from_hash),
-            param_name: "old".into(),
-            body: lit_unit(),
-            span: sp(),
-        }];
-        actor
     }
 
     // §4.28 — Actor module emission
@@ -1348,8 +1215,7 @@ mod tests {
 
     #[test]
     fn code_change_delegates_to_runtime_helper() {
-        let actor = test_actor_with_state(&[]);
-        let f = emit_code_change(&actor);
+        let f = emit_code_change();
         assert_eq!(f.name.0, "code_change");
         assert_eq!(f.arity, 3);
         let CErlExpr::Fun { body, .. } = &f.body else {
@@ -1366,32 +1232,6 @@ mod tests {
         assert_eq!(module.0, "ridge_rt");
         assert_eq!(fn_name.0, "apply_code_change");
         assert_eq!(args.len(), 2);
-    }
-
-    #[test]
-    fn code_change_with_hook_dispatches_on_hook_extra() {
-        let actor = test_actor_with_migration(&["count"], 42);
-        let f = emit_code_change(&actor);
-        let text = format!("{f:?}");
-        assert!(text.contains("ridge_migrate_hook"), "{text}");
-        assert!(text.contains("__ridge_migrate_hook"), "{text}");
-        assert!(
-            text.contains("apply_code_change"),
-            "fallback preserved: {text}"
-        );
-    }
-
-    #[test]
-    fn code_change_without_hook_is_plain_delegation() {
-        let actor = test_actor_with_state(&["count"]);
-        let f = emit_code_change(&actor);
-        let CErlExpr::Fun { body, .. } = &f.body else {
-            panic!("code_change body must be a fun");
-        };
-        // The annotation mentions the hook form unconditionally; the BODY
-        // must not dispatch on it when the actor declares no migrate member.
-        let text = format!("{body:?}");
-        assert!(!text.contains("ridge_migrate_hook"), "{text}");
     }
 
     #[test]
@@ -1420,58 +1260,6 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e:?}"));
         let text = format!("{f:?}");
         assert!(text.contains("migrate_message"), "{text}");
-    }
-
-    #[test]
-    fn actor_with_migrations_exports_migrate_hook() {
-        let actor = test_actor_with_migration(&["count"], 42);
-        let m = lower_actor(
-            &actor,
-            "ridge_examples",
-            &FxHashMap::default(),
-            &CodegenTables::default(),
-        )
-        .unwrap();
-        assert!(
-            m.exports
-                .iter()
-                .any(|e| e.name.0 == "__ridge_migrate_hook" && e.arity == 2),
-            "actor with migrate members must export __ridge_migrate_hook/2"
-        );
-        let hook = m
-            .fns
-            .iter()
-            .find(|f| f.name.0 == "__ridge_migrate_hook")
-            .expect("hook fn");
-        let text = format!("{hook:?}");
-        assert!(
-            text.contains("42"),
-            "hook clause keyed by from_hash: {text}"
-        );
-        assert!(
-            text.contains("ridge_no_migration_edge"),
-            "unknown hash raises: {text}"
-        );
-    }
-
-    #[test]
-    fn actor_without_migrations_has_no_migrate_hook() {
-        let actor = test_actor_with_state(&["count"]);
-        let m = lower_actor(
-            &actor,
-            "ridge_examples",
-            &FxHashMap::default(),
-            &CodegenTables::default(),
-        )
-        .unwrap();
-        assert!(
-            !m.exports.iter().any(|e| e.name.0 == "__ridge_migrate_hook"),
-            "no migrate members ⇒ no hook export"
-        );
-        assert!(
-            !m.fns.iter().any(|f| f.name.0 == "__ridge_migrate_hook"),
-            "no migrate members ⇒ no hook fn"
-        );
     }
 
     #[test]

@@ -83,7 +83,6 @@ fn older_snapshot_format_is_accepted_as_no_history() {
                 for sym in symbols.values_mut() {
                     if let Some(obj) = sym.as_object_mut() {
                         obj.remove("history");
-                        obj.remove("migrate_edges");
                     }
                 }
             }

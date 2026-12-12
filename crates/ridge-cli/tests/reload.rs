@@ -461,10 +461,12 @@ fn reload_release_preserves_other_profile_and_uses_release_history() {
     let node = format!("ridge_cli_release_{}@127.0.0.1", std::process::id());
     let cookie = "ridge_cli_release_cookie";
     let _guard = boot_node(&node, cookie, &beam_dir, &actor);
-    let next = COUNTER_SRC.replace("\"counter\"", "\"release-upgrade\"").replace(
-        "state count: Int = 0",
-        "state count: Int = 0\n    state saved: Int = 7\n    state step: Int = 0",
-    );
+    let next = COUNTER_SRC
+        .replace("\"counter\"", "\"release-upgrade\"")
+        .replace(
+            "state count: Int = 0",
+            "state count: Int = 0\n    state saved: Int = 7\n    state step: Int = 0",
+        );
     write_file(&ws.path, "apps/demo/src/Counter.ridge", &next);
     let rejected = reload_profile(&ws, &node, cookie, false, false, Profile::Release);
     assert!(!rejected.status.success());

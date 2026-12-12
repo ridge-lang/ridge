@@ -556,10 +556,6 @@ A match arm used `if` to introduce its guard.
 
 Record update was written `{ record with … }` (the OCaml/Elm/F# spelling).
 
-### P036
-
-A versioned type reference (`Name@N`) appeared outside a `migrate` signature.
-
 ### P037
 
 An expression is followed directly by `[`, the C-family index spelling.
@@ -940,14 +936,6 @@ A full entity was supplied where a typed insert expects its `Insert` companion.
 
 An actor callback's declared parameters do not match the shape the runtime delivers.
 
-### T049
-
-A versioned type reference (`User@1`) named a version the compiler has no record of.
-
-### T050
-
-Two `migrate` members on the same type or actor cover the same version edge.
-
 ### T051
 
 An `instance` head has a form the dispatcher cannot key on.
@@ -1088,6 +1076,10 @@ Reserved for a refutable pattern after a list rest. Parsing accepts the pattern;
 
 See [L109](#l109) instead.
 
+### P036
+
+Reported a versioned type reference (`Name@N`) outside a `migrate` signature. The `migrate` hooks and the `Name@N` form were removed before release; the `@` is now an ordinary parse error.
+
 ### R019
 
 Reserved for an unknown capability keyword in resolution. Parsed capabilities use a closed enum, so an unknown capability value cannot reach this pass.
@@ -1113,3 +1105,11 @@ See [T029](#t029) instead.
 Reserved for a closed record pattern missing required fields. That condition is reported by the shared missing-field diagnostic; a rest pattern permits omitted fields.
 
 See [T004](#t004) instead.
+
+### T049
+
+Reported a versioned type reference (`User@1`) naming a version the compiler had no record of. It belonged to the `migrate` hooks, which were removed before release.
+
+### T050
+
+Reported two `migrate` members covering the same version edge. It belonged to the `migrate` hooks, which were removed before release.

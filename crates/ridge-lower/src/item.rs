@@ -46,8 +46,8 @@ use ridge_ast::{
     Attribute, Body, Expr, Ident, Param, Pattern, Span, Visibility,
 };
 use ridge_ir::{
-    CtorKind, IrArm, IrConst, IrExpr, IrFfiFn, IrFn, IrItem, IrLit, IrMigration, IrParam, IrPat,
-    IrPrimitiveFn, StdlibKind, SymbolRef,
+    CtorKind, IrArm, IrConst, IrExpr, IrFfiFn, IrFn, IrItem, IrLit, IrParam, IrPat, IrPrimitiveFn,
+    StdlibKind, SymbolRef,
 };
 use ridge_resolve::{NodeId, NodeKind};
 use ridge_typecheck::JsonPrim;
@@ -157,11 +157,7 @@ pub fn lower_item_multi(ctx: &mut LowerCtx<'_>, item: &Item) -> Vec<IrItem> {
         // its column-mirror values (the type itself stays in the arena). A
         // `deriving (Schema)` record instead derives a `HasSchema` instance,
         // lowered from `TypedWorkspace.derived_instances` like every other derive.
-        Item::Type(decl) => {
-            let mut items = lower_table_mirrors(ctx, decl);
-            items.extend(lower_type_migrations(ctx, decl));
-            items
-        }
+        Item::Type(decl) => lower_table_mirrors(ctx, decl),
         // Import and class declarations are erased at the IR level.
         // Class metadata lives in `TypedWorkspace.class_table`.
         Item::Import(_) | Item::ClassDecl(_) => vec![],
@@ -279,40 +275,6 @@ fn lower_auto_promoted_totext(ctx: &mut LowerCtx<'_>, decl: &FnDecl) -> Vec<IrIt
 /// top-level constants (the mirror type itself is erased; it lives in the
 /// arena):
 ///
-/// Lower a record type's `do … end` migrate section into one
-/// `IrItem::Migration` per hook. Type declarations otherwise erase.
-fn lower_type_migrations(ctx: &mut LowerCtx<'_>, decl: &ridge_ast::TypeDecl) -> Vec<IrItem> {
-    if decl.migrates.is_empty() {
-        return Vec::new();
-    }
-    let Some(owner) = ctx.lookup_tycon_by_name(&decl.name.text) else {
-        return Vec::new();
-    };
-    decl.migrates
-        .iter()
-        .map(|m| {
-            let from_hash = ctx
-                .workspace
-                .and_then(|w| {
-                    w.version_history.lookup_record(
-                        &ctx.module_fqn,
-                        &decl.name.text,
-                        m.old_type.version,
-                    )
-                })
-                .map(|e| e.hash);
-            IrItem::Migration(IrMigration {
-                owner,
-                from_ordinal: m.old_type.version,
-                from_hash,
-                param_name: m.param.text.clone(),
-                body: lower_expr(ctx, &m.body),
-                span: m.span,
-            })
-        })
-        .collect()
-}
-
 /// - `userCols  = { id = ColumnRef { name = "id", table = "users" }, … }`
 /// - `userTable = { name = "users", columns = ["id", …] }`
 ///
@@ -6736,8 +6698,6 @@ mod tests {
                 span: sp(),
             }),
             deriving: vec![],
-            version: None,
-            migrates: Vec::new(),
             span: sp(),
             doc: None,
         });

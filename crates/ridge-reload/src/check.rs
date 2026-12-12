@@ -150,13 +150,7 @@ fn classify(fqn: &str, c: &SymbolChange) -> Verdict {
             old_version,
             old_fields,
             new_fields,
-        } => record_shape_verdict(
-            fqn,
-            name,
-            *old_version,
-            old_fields,
-            new_fields,
-        ),
+        } => record_shape_verdict(fqn, name, *old_version, old_fields, new_fields),
         SymbolChange::UnionVariantsChanged {
             removed,
             payload_changed,

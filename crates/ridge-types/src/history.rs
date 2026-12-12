@@ -1,18 +1,19 @@
 //! Version-history vocabulary shared by the typechecker, lowering, codegen,
 //! and the reload snapshot tooling.
 //!
-//! Ordinals (`User@1`, `@version(N)`) are source-level sugar only; the runtime
-//! identity is the 64-bit shape hash ([`crate::shape::shape_hash`]). The
-//! history below is how the compiler resolves an ordinal to a hash: the
-//! driver reads it out of the previous build's snapshot and injects it into
-//! the pipeline, mirroring how it seeds beam target names.
+//! A shape's runtime identity is its 64-bit shape hash
+//! ([`crate::shape::shape_hash`]); the ordinal only orders a type's shapes.
+//! The driver reads the history out of the previous build's snapshot and
+//! injects it into the pipeline, mirroring how it seeds beam target names, so
+//! code generation can emit derived migrations from every recorded shape to
+//! the current one.
 
 use rustc_hash::FxHashMap;
 
 /// One versioned shape of a record or of an actor's state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionEntry {
-    /// Source-level ordinal (`@version(N)` / the auto-assigned sequence).
+    /// Position in the type's sequence of shapes, starting at 1.
     pub ordinal: u32,
     /// Runtime identity: [`crate::shape::shape_hash`] of `shape`.
     pub hash: u64,
@@ -24,8 +25,7 @@ pub struct VersionEntry {
 ///
 /// Each list is oldest-first and — because it is built from a snapshot —
 /// ends with the version that snapshot considered current. An empty history
-/// is a fresh build: any `User@N` reference then fails with "no previous
-/// version known".
+/// is a fresh build.
 #[derive(Debug, Clone, Default)]
 pub struct VersionHistory {
     /// `(module_fqn, type_name)` → versions.
@@ -40,59 +40,29 @@ impl VersionHistory {
     pub fn is_empty(&self) -> bool {
         self.records.is_empty() && self.actors.is_empty()
     }
-
-    /// The most recent entry for `ordinal` of record `name` in module `fqn`.
-    /// Duplicate ordinals (a re-used `@version` override) resolve to the
-    /// latest entry — first-win would resurrect a superseded shape.
-    #[must_use]
-    pub fn lookup_record(&self, fqn: &str, name: &str, ordinal: u32) -> Option<&VersionEntry> {
-        self.records
-            .get(&(fqn.to_owned(), name.to_owned()))
-            .and_then(|entries| entries.iter().rev().find(|e| e.ordinal == ordinal))
-    }
-
-    /// The most recent entry for `ordinal` of actor `name`'s state in `fqn`.
-    #[must_use]
-    pub fn lookup_actor(&self, fqn: &str, name: &str, ordinal: u32) -> Option<&VersionEntry> {
-        self.actors
-            .get(&(fqn.to_owned(), name.to_owned()))
-            .and_then(|entries| entries.iter().rev().find(|e| e.ordinal == ordinal))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn entry(ordinal: u32, hash: u64) -> VersionEntry {
-        VersionEntry {
-            ordinal,
-            hash,
-            shape: vec![("name".to_owned(), "Text".to_owned())],
-        }
-    }
-
     #[test]
-    fn lookup_returns_last_entry_for_ordinal() {
-        let mut h = VersionHistory::default();
-        h.records.insert(
-            ("app.m".to_owned(), "User".to_owned()),
-            vec![entry(1, 111), entry(1, 222), entry(2, 333)],
-        );
-        // Duplicate ordinals (a re-used @version override) resolve to the
-        // most recent entry.
-        assert_eq!(
-            h.lookup_record("app.m", "User", 1).map(|e| e.hash),
-            Some(222)
-        );
-        assert_eq!(
-            h.lookup_record("app.m", "User", 2).map(|e| e.hash),
-            Some(333)
-        );
-        assert!(h.lookup_record("app.m", "User", 9).is_none());
-        assert!(h.lookup_record("app.m", "Other", 1).is_none());
-        assert!(h.lookup_actor("app.m", "User", 1).is_none());
-        assert!(!h.is_empty());
+    fn is_empty_reflects_records_and_actors() {
         assert!(VersionHistory::default().is_empty());
+        let entry = VersionEntry {
+            ordinal: 1,
+            hash: 111,
+            shape: vec![("name".to_owned(), "Text".to_owned())],
+        };
+        let mut records = VersionHistory::default();
+        records
+            .records
+            .insert(("app.m".to_owned(), "User".to_owned()), vec![entry.clone()]);
+        assert!(!records.is_empty());
+        let mut actors = VersionHistory::default();
+        actors
+            .actors
+            .insert(("app.m".to_owned(), "Counter".to_owned()), vec![entry]);
+        assert!(!actors.is_empty());
     }
 }

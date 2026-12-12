@@ -7526,14 +7526,9 @@ fn push_instance_constraint_fix(
 /// it), while the edit lands on the `type` declaration that discharges the
 /// obligation.
 ///
-/// Three shapes, two of them refusals:
+/// Two shapes:
 ///   - an existing `deriving (Eq)` grows a member: `, ToText` after the last one
 ///   - no clause at all gains one at the end of the declaration
-///   - a declaration with `migrate` hooks gets nothing: the `do … end` block
-///     sits between the body and the end of the span, so an insertion there
-///     would land after `end`. Offering no action beats moving a reader's code
-///     to the wrong place, which is the same call `push_insert_fix` makes when
-///     it cannot see where a `where` clause goes.
 fn push_deriving_to_text_fix(
     out: &mut Vec<SignatureFix>,
     uri: &Url,
@@ -7543,8 +7538,7 @@ fn push_deriving_to_text_fix(
 ) {
     let (insert_byte, new_text) = match decl.deriving.last() {
         Some(last) => (last.span.end, ", ToText".to_owned()),
-        None if decl.migrates.is_empty() => (decl.span.end, " deriving (ToText)".to_owned()),
-        None => return,
+        None => (decl.span.end, " deriving (ToText)".to_owned()),
     };
     out.push(SignatureFix {
         uri: uri.clone(),

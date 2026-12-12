@@ -107,7 +107,7 @@ impl FieldDelta {
     /// Whether a record value of the old shape can be converted with no
     /// user input: only removals, which drop the field.
     #[must_use]
-    pub fn record_derivable(&self) -> bool {
+    pub const fn record_derivable(&self) -> bool {
         self.added.is_empty() && self.retyped.is_empty()
     }
 }

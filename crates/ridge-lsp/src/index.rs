@@ -7536,10 +7536,10 @@ fn push_deriving_to_text_fix(
     main_span: ridge_ast::Span,
     decl: &ridge_ast::TypeDecl,
 ) {
-    let (insert_byte, new_text) = match decl.deriving.last() {
-        Some(last) => (last.span.end, ", ToText".to_owned()),
-        None => (decl.span.end, " deriving (ToText)".to_owned()),
-    };
+    let (insert_byte, new_text) = decl.deriving.last().map_or_else(
+        || (decl.span.end, " deriving (ToText)".to_owned()),
+        |last| (last.span.end, ", ToText".to_owned()),
+    );
     out.push(SignatureFix {
         uri: uri.clone(),
         decl_range: span_to_range(li, main_span),

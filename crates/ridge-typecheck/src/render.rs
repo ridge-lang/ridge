@@ -803,22 +803,6 @@ impl TypeError {
                 )
             }
 
-            // ── T049 ──────────────────────────────────────────────────────────
-            Self::UnknownTypeVersion { name, ordinal, .. } => {
-                write!(
-                    f,
-                    "no previous version known for `{name}@{ordinal}`\n  versioned references resolve against the previous build's snapshot; none records this version"
-                )
-            }
-
-            // ── T050 ──────────────────────────────────────────────────────────
-            Self::DuplicateMigration { name, ordinal, .. } => {
-                write!(
-                    f,
-                    "duplicate `migrate` for `{name}@{ordinal}`\n  this version edge already has a hook"
-                )
-            }
-
             // ── T051 ──────────────────────────────────────────────────────────
             Self::UnsupportedInstanceHead { class, reason, .. } => {
                 write!(f, "unsupported instance head for `{class}`\n  {reason}")
@@ -993,8 +977,6 @@ impl HasErrorCode for TypeError {
             }
             | Self::InsertShapeFullEntity { span, .. }
             | Self::ActorCallbackSignature { span, .. }
-            | Self::UnknownTypeVersion { span, .. }
-            | Self::DuplicateMigration { span, .. }
             | Self::UnsupportedInstanceHead { span, .. }
             | Self::ArithmeticOnNonNumeric { span, .. }
             | Self::MainHasParams { span, .. }
@@ -2157,8 +2139,6 @@ mod tests {
             | TypeError::ConflictingFunDep { .. }
             | TypeError::InsertShapeFullEntity { .. }
             | TypeError::ActorCallbackSignature { .. }
-            | TypeError::UnknownTypeVersion { .. }
-            | TypeError::DuplicateMigration { .. }
             | TypeError::UnsupportedInstanceHead { .. }
             | TypeError::ArithmeticOnNonNumeric { .. }
             | TypeError::MainHasParams { .. }
@@ -2454,16 +2434,6 @@ mod tests {
                 member: "init",
                 expected: s(),
                 found: s(),
-                span: sp(),
-            },
-            TypeError::UnknownTypeVersion {
-                name: s(),
-                ordinal: 2,
-                span: sp(),
-            },
-            TypeError::DuplicateMigration {
-                name: s(),
-                ordinal: 2,
                 span: sp(),
             },
             TypeError::UnsupportedInstanceHead {

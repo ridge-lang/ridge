@@ -59,9 +59,6 @@ pub enum SymbolSnapshot {
         /// and for snapshots written before version history existed.
         #[serde(default)]
         history: Vec<VersionSnap>,
-        /// Ordinals the source's `migrate` blocks cover.
-        #[serde(default)]
-        migrate_edges: Vec<u32>,
     },
     /// A union type with its layout version and declared variants.
     Union {
@@ -83,16 +80,13 @@ pub enum SymbolSnapshot {
         /// Previous state shapes, oldest first.
         #[serde(default)]
         history: Vec<VersionSnap>,
-        /// Ordinals the actor's `migrate` members cover.
-        #[serde(default)]
-        migrate_edges: Vec<u32>,
     },
 }
 
 /// One recorded version of a record's or actor state's shape.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VersionSnap {
-    /// Source-level ordinal (`@version(N)` or the assigned sequence).
+    /// Position in the type's sequence of shapes, starting at 1.
     pub ordinal: u32,
     /// Runtime identity: the shared 64-bit shape hash.
     pub hash: u64,
@@ -195,7 +189,7 @@ pub fn extract_snapshot(
                     SymbolSnapshot::Const { signature }
                 }
                 SymbolKind::Type { .. } => {
-                    let Some(snap) = type_snapshot(&ctx, tmod, typed, &entry.name, prev, &fqn, ast)
+                    let Some(snap) = type_snapshot(&ctx, tmod, typed, &entry.name, prev, &fqn)
                     else {
                         continue;
                     };
@@ -261,8 +255,8 @@ fn fn_caps_bits(
 /// name → `TyConId` table so synthesised types elsewhere in the arena do not
 /// confuse the lookup. `None` for kinds that carry no public shape here
 /// (actor `TyCons` are covered by [`SymbolKind::Actor`] entries). `prev`
-/// seeds the version identity; `fqn` and `ast` locate the symbol in the
-/// previous snapshot and read its declared `migrate` edges from source.
+/// seeds the version identity; `fqn` locates the symbol in the previous
+/// snapshot.
 fn type_snapshot(
     ctx: &RenderCtx<'_>,
     tmod: &ridge_typecheck::TypedModule,
@@ -270,7 +264,6 @@ fn type_snapshot(
     name: &str,
     prev: Option<&WorkspaceSnapshot>,
     fqn: &str,
-    ast: &ridge_ast::Module,
 ) -> Option<SymbolSnapshot> {
     let names = typed.module_tycon_names.get(tmod.id.0 as usize)?;
     let id = names.get(name)?;
@@ -285,17 +278,13 @@ fn type_snapshot(
                     ty: render_type(ctx, &f.ty),
                 })
                 .collect();
-            let (version, hash, history) = versioned_identity(
-                prev_versioned(prev, fqn, name),
-                declared_version(ast, name),
-                &fields,
-            );
+            let (version, hash, history) =
+                versioned_identity(prev_versioned(prev, fqn, name), &fields);
             Some(SymbolSnapshot::Record {
                 version,
                 hash,
                 fields,
                 history,
-                migrate_edges: declared_migrate_edges(ast, name),
             })
         }
         TyConKind::Union(schema) => Some(SymbolSnapshot::Union {
@@ -351,8 +340,7 @@ fn actor_snapshot(
             ty: s.ty.clone(),
         })
         .collect();
-    let (version, hash, history) =
-        versioned_identity(prev_versioned(prev, fqn, name), None, &shape);
+    let (version, hash, history) = versioned_identity(prev_versioned(prev, fqn, name), &shape);
     let handlers = handlers
         .iter()
         .map(|h| (h.name.clone(), caps_from_ast_slice(&h.caps).bits()))
@@ -363,26 +351,22 @@ fn actor_snapshot(
         version,
         hash,
         history,
-        migrate_edges: actor_migrate_edges(ast, name),
     }
 }
 
 /// Compute `(version, hash, history)` for a shape-bearing symbol.
 ///
 /// `prev_versioned` is the same symbol's `(version, hash, shape, history)`
-/// from the previous snapshot, when it existed. `declared` is an optional
-/// `@version(N)` override from source (records only; actors pass `None`).
-/// Rules:
+/// from the previous snapshot, when it existed. Rules:
 /// - same shape ⇒ same ordinal and hash, history carried over unchanged;
-/// - changed shape ⇒ ordinal = `declared` or `prev.version + 1`, fresh hash,
-///   and the previous CURRENT version is appended to the history;
-/// - no previous version ⇒ ordinal = `declared` or 1, empty history.
+/// - changed shape ⇒ ordinal = `prev.version + 1`, fresh hash, and the
+///   previous CURRENT version is appended to the history;
+/// - no previous version ⇒ ordinal 1, empty history.
 ///
 /// The comparison is by shape, not by hash: a pre-history snapshot (hash 0)
 /// with unchanged fields keeps its ordinal instead of spuriously bumping.
 fn versioned_identity(
     prev_versioned: Option<(u32, u64, Vec<FieldSnap>, Vec<VersionSnap>)>,
-    declared: Option<u32>,
     current_shape: &[FieldSnap],
 ) -> (u32, u64, Vec<VersionSnap>) {
     let pairs: Vec<(String, String)> = current_shape
@@ -399,9 +383,9 @@ fn versioned_identity(
                 hash: ph,
                 shape: pshape,
             });
-            (declared.unwrap_or(pv + 1), hash, history)
+            (pv + 1, hash, history)
         }
-        None => (declared.unwrap_or(1), hash, Vec::new()),
+        None => (1, hash, Vec::new()),
     }
 }
 
@@ -441,49 +425,6 @@ fn prev_versioned(
         )),
         _ => None,
     }
-}
-
-/// The declared `@version(N)` override of one type declaration, if any.
-fn declared_version(ast: &ridge_ast::Module, type_name: &str) -> Option<u32> {
-    for item in &ast.items {
-        if let Item::Type(t) = item {
-            if t.name.text == type_name {
-                return t.version;
-            }
-        }
-    }
-    None
-}
-
-/// Ordinals covered by `migrate` blocks in one type declaration's source.
-fn declared_migrate_edges(ast: &ridge_ast::Module, type_name: &str) -> Vec<u32> {
-    for item in &ast.items {
-        if let Item::Type(t) = item {
-            if t.name.text == type_name {
-                return t.migrates.iter().map(|m| m.old_type.version).collect();
-            }
-        }
-    }
-    Vec::new()
-}
-
-/// Ordinals covered by `migrate` members in one actor declaration's source.
-fn actor_migrate_edges(ast: &ridge_ast::Module, actor_name: &str) -> Vec<u32> {
-    for item in &ast.items {
-        if let Item::Actor(a) = item {
-            if a.name.text == actor_name {
-                return a
-                    .members
-                    .iter()
-                    .filter_map(|m| match m {
-                        ActorMember::Migrate(md) => Some(md.old_type.version),
-                        _ => None,
-                    })
-                    .collect();
-            }
-        }
-    }
-    Vec::new()
 }
 
 /// Build the compiler-facing version history from a snapshot.
@@ -701,7 +642,6 @@ pub actor Counter =
                     },
                 ],
                 history: vec![],
-                migrate_edges: vec![],
             },
         );
         let mut modules = BTreeMap::new();
@@ -815,47 +755,15 @@ pub actor Counter =
     }
 
     #[test]
-    fn version_attr_overrides_ordinal() {
-        let s1 = snapshot_of(DEMO_SRC);
-        let edited = DEMO_SRC
-            .replace("pub type User =", "pub type User @version(7) =")
-            .replace("age: Int", "age: Int, email: Text");
-        let s2 = snapshot_with_prev(&edited, &s1);
-        let SymbolSnapshot::Record {
-            version,
-            migrate_edges,
-            ..
-        } = &s2.modules["demo.main"].symbols["User"]
-        else {
-            panic!("record")
-        };
-        assert_eq!(*version, 7);
-        assert!(migrate_edges.is_empty(), "no migrate blocks in source");
-    }
-
-    #[test]
-    fn migrate_edges_recorded_from_source() {
-        let src = "pub type User = { name: Text, email: Text } do\n    migrate (old: User@1) -> User =\n        User { name = old.name, email = old.email }\nend\n";
-        let snap = snapshot_of(src);
-        let SymbolSnapshot::Record { migrate_edges, .. } =
-            &snap.modules["demo.main"].symbols["User"]
-        else {
-            panic!("record")
-        };
-        assert_eq!(migrate_edges, &vec![1]);
-    }
-
-    #[test]
-    fn actor_state_history_and_edges() {
+    fn actor_state_history_recorded() {
         let v1 = "pub actor Counter =\n    state count: Int = 0\n    on bump =\n        count <- count + 1\n";
         let s1 = snapshot_of(v1);
-        let v2 = "pub actor Counter =\n    state count: Int = 0\n    state step: Int = 1\n    migrate (old: Counter@1) -> Counter =\n        { count = old.count, step = 1 }\n    on bump =\n        count <- count + 1\n";
+        let v2 = "pub actor Counter =\n    state count: Int = 0\n    state step: Int = 1\n    on bump =\n        count <- count + 1\n";
         let s2 = snapshot_with_prev(v2, &s1);
         let SymbolSnapshot::Actor {
             version,
             hash,
             history,
-            migrate_edges,
             ..
         } = &s2.modules["demo.main"].symbols["Counter"]
         else {
@@ -863,7 +771,6 @@ pub actor Counter =
         };
         assert_eq!(*version, 2);
         assert_eq!(history.len(), 1);
-        assert_eq!(migrate_edges, &vec![1]);
         let SymbolSnapshot::Actor { hash: h1, .. } = &s1.modules["demo.main"].symbols["Counter"]
         else {
             panic!("actor")
@@ -879,12 +786,59 @@ pub actor Counter =
     fn history_of_includes_current_versions() {
         let s1 = snapshot_of(DEMO_SRC);
         let h = history_of(&s1);
-        let e = h.lookup_record("demo.main", "User", 1).expect("v1 known");
-        assert_eq!(e.shape.len(), 2);
-        let a = h
-            .lookup_actor("demo.main", "Counter", 1)
-            .expect("actor v1 known");
-        assert_eq!(a.shape.len(), 2);
+        let key = |n: &str| ("demo.main".to_owned(), n.to_owned());
+        let e = &h.records[&key("User")];
+        assert_eq!((e.len(), e[0].ordinal, e[0].shape.len()), (1, 1, 2));
+        let a = &h.actors[&key("Counter")];
+        assert_eq!((a.len(), a[0].ordinal, a[0].shape.len()), (1, 1, 2));
+    }
+
+    #[test]
+    fn old_snapshot_with_migrate_edges_still_loads() {
+        // Builds made while `migrate` hooks existed wrote `migrate_edges` on
+        // records and actors. Such a snapshot must keep loading so the next
+        // reload can diff against it; the field itself carries nothing now.
+        let json = r#"{
+        "format": 3,
+        "modules": {
+            "demo.main": {
+                "symbols": {
+                    "User": {
+                        "kind": "record", "version": 2, "hash": 77,
+                        "fields": [{"name": "name", "ty": "Text"}],
+                        "history": [],
+                        "migrate_edges": [1]
+                    },
+                    "Counter": {
+                        "kind": "actor", "state": [], "handlers": {},
+                        "version": 1, "hash": 5, "history": [],
+                        "migrate_edges": [1]
+                    }
+                },
+                "content_hash": 0
+            }
+        }
+    }"#;
+        let snap: WorkspaceSnapshot =
+            serde_json::from_str(json).expect("snapshot with migrate_edges parses");
+        let SymbolSnapshot::Record { hash, fields, .. } =
+            &snap.modules["demo.main"].symbols["User"]
+        else {
+            panic!("record")
+        };
+        assert_eq!(*hash, 77);
+        assert_eq!(
+            fields,
+            &vec![FieldSnap {
+                name: "name".to_string(),
+                ty: "Text".to_string()
+            }]
+        );
+        let SymbolSnapshot::Actor { hash, .. } = &snap.modules["demo.main"].symbols["Counter"]
+        else {
+            panic!("actor")
+        };
+        assert_eq!(*hash, 5);
     }
 
     #[test]
@@ -903,19 +857,16 @@ pub actor Counter =
         }
     }"#;
         let snap: WorkspaceSnapshot = serde_json::from_str(json).expect("format 2 parses");
-        let SymbolSnapshot::Record {
-            history,
-            migrate_edges,
-            ..
-        } = &snap.modules["demo.main"].symbols["User"]
+        let SymbolSnapshot::Record { history, .. } = &snap.modules["demo.main"].symbols["User"]
         else {
             panic!("record")
         };
-        assert!(history.is_empty() && migrate_edges.is_empty());
+        assert!(history.is_empty());
         let h = history_of(&snap);
+        let entries = &h.records[&("demo.main".to_owned(), "User".to_owned())];
         assert_eq!(
-            h.lookup_record("demo.main", "User", 1).map(|e| e.ordinal),
-            Some(1)
+            entries.iter().map(|e| e.ordinal).collect::<Vec<_>>(),
+            vec![1]
         );
     }
 }

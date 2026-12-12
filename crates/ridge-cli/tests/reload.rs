@@ -440,6 +440,31 @@ fn reload_release_check_uses_selected_snapshot_and_explicit_override() {
 }
 
 #[test]
+fn reload_check_explains_a_rename_shaped_state_change() {
+    if !otp_available() {
+        return;
+    }
+    let ws = make_workspace("Counter", COUNTER_SRC);
+    build_and_find_beams(&ws);
+    write_file(
+        &ws.path,
+        "apps/demo/src/Counter.ridge",
+        &COUNTER_SRC
+            .replace("state count: Int = 0", "state total: Int = 0")
+            .replace("count <- count + 1", "total <- total + 1")
+            .replace("        count\n", "        total\n"),
+    );
+    ridge_cmd()
+        .args(["reload", "--check"])
+        .current_dir(&ws.path)
+        .assert()
+        .failure()
+        .stdout(predicates::str::contains(
+            "lost state `count` and gained `total` of the same type; renames are not carried over",
+        ));
+}
+
+#[test]
 fn reload_release_preserves_other_profile_and_uses_release_history() {
     if !otp_available() {
         return;
@@ -461,10 +486,12 @@ fn reload_release_preserves_other_profile_and_uses_release_history() {
     let node = format!("ridge_cli_release_{}@127.0.0.1", std::process::id());
     let cookie = "ridge_cli_release_cookie";
     let _guard = boot_node(&node, cookie, &beam_dir, &actor);
-    let next = COUNTER_SRC.replace("\"counter\"", "\"release-upgrade\"").replace(
-        "state count: Int = 0",
-        "state count: Int = 0\n    state step: Int = 0\n    migrate (old: Counter@1) -> Counter =\n        { count = old.count, step = old.saved }",
-    );
+    let next = COUNTER_SRC
+        .replace("\"counter\"", "\"release-upgrade\"")
+        .replace(
+            "state count: Int = 0",
+            "state count: Int = 0\n    state saved: Int = 7\n    state step: Int = 0",
+        );
     write_file(&ws.path, "apps/demo/src/Counter.ridge", &next);
     let rejected = reload_profile(&ws, &node, cookie, false, false, Profile::Release);
     assert!(!rejected.status.success());
@@ -493,10 +520,9 @@ fn reload_release_preserves_other_profile_and_uses_release_history() {
     );
     let state = probe_state(cookie, &node, "release_applied");
     assert!(
-        state.contains("count => 2") && state.contains("step => 7"),
+        state.contains("count => 2") && state.contains("saved => 7") && state.contains("step => 0"),
         "{state}"
     );
-    assert!(!state.contains("saved =>"), "{state}");
     assert_profile_unchanged(&ws, Profile::Debug, &debug_before);
     let new_snapshot: ridge_driver::WorkspaceSnapshot =
         serde_json::from_str(&std::fs::read_to_string(&snapshot).unwrap()).unwrap();
@@ -515,6 +541,19 @@ fn reload_release_preserves_other_profile_and_uses_release_history() {
     )
     .unwrap();
     assert_eq!(manifest["new_vsn"], version);
+    // The plan diffed against the RELEASE snapshot: the actor's old state hash
+    // is the one the release build recorded. Its state has `saved` and the
+    // debug build's does not, so the two hashes differ.
+    let running: serde_json::Value = serde_json::from_str(&running_snapshot).unwrap();
+    let release_hash = running["modules"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find_map(|m| m["symbols"]["Counter"]["hash"].as_u64())
+        .expect("release snapshot records the actor hash");
+    #[allow(clippy::cast_possible_wrap)]
+    let release_hash = release_hash as i64;
+    assert_eq!(manifest["actors"][0]["old_state_hash"], release_hash);
 }
 
 #[test]

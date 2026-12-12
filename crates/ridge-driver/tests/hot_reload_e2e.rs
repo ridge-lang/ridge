@@ -318,36 +318,6 @@ fn reload_migrates_added_state_field_with_default() {
 }
 
 #[test]
-fn reload_migrates_renamed_state_field() {
-    if !otp_available() {
-        eprintln!("erl/erlc not on PATH — skipping reload_migrates_renamed_state_field");
-        return;
-    }
-    let ws = common::make_counter_workspace();
-    let node = boot_v1(&ws, "");
-    apply_edit(&node, &ws, |src| {
-        src.replace("state count: Int = 0", "state total: Int = 0")
-            .replace("count <- count + 1", "total <- total + 1")
-            .replace("        count\n", "        total\n")
-    });
-    let out = join(node);
-    assert!(out.contains("APPLY={ok,#{"), "apply must succeed: {out}");
-    assert!(
-        out.contains("actors_migrated => 1"),
-        "one actor migrated: {out}"
-    );
-    assert!(
-        out.contains("total => 2"),
-        "renamed field kept its value: {out}"
-    );
-    assert!(
-        !out.contains("count =>"),
-        "old field name is gone from the state: {out}"
-    );
-    assert!(out.contains("ASK=2"), "new code serves requests: {out}");
-}
-
-#[test]
 fn reload_rejects_base_vsn_mismatch() {
     if !otp_available() {
         eprintln!("erl/erlc not on PATH — skipping reload_rejects_base_vsn_mismatch");
@@ -634,7 +604,7 @@ fn reload_via_rpc_probe() {
     let _ = node.child.wait();
 }
 
-// ── Migrate hooks and lazy mailbox migration (store fixture) ─────────────────
+// ── Lazy mailbox migration (store fixture) ───────────────────────────────────
 
 /// The store fixture's single source file.
 fn store_source(ws: &common::TempWorkspace) -> std::path::PathBuf {
@@ -903,6 +873,14 @@ fn join_streamed(mut node: StreamedNode) -> (Vec<String>, String) {
     (lines, stderr)
 }
 
+/// Remove one field from the store fixture's `Note`, in the type and in the
+/// state's initial value: a change the reload derives by dropping it.
+fn drop_note_field(src: &str, field: &str) -> String {
+    let value = if field == "tag" { "t" } else { "m" };
+    src.replace(&format!(", {field}: Text"), "")
+        .replace(&format!(", {field} = \"{value}\""), "")
+}
+
 /// Edit + recompile + plan, writing the manifest the node polls for; the
 /// plan's old snapshot is supplied explicitly (multi-apply flows rebase it).
 fn apply_store_edit(
@@ -935,37 +913,6 @@ fn apply_store_edit(
         plan.report
     );
     plan
-}
-
-#[test]
-fn reload_applies_actor_migrate_hook() {
-    if !otp_available() {
-        eprintln!("erl/erlc not on PATH — skipping reload_applies_actor_migrate_hook");
-        return;
-    }
-    let ws = common::make_counter_workspace();
-    let node = boot_v1(&ws, "");
-    // The hook's fill (`step = 1`) differs from the field default (`0`) on
-    // purpose: seeing 1 in the post-upgrade state proves the hook ran, not
-    // the mechanical default fill.
-    let plan = apply_edit(&node, &ws, |src| {
-        src.replace(
-            "state count: Int = 0",
-            "state count: Int = 0\n    state step: Int = 0\n    migrate (old: Counter@1) -> Counter =\n        { count = old.count, step = 1 }",
-        )
-    });
-    let manifest = plan.manifest.as_ref().expect("manifest");
-    let actor = manifest.actors.first().expect("hook actor entry");
-    assert!(actor.migrate_hook, "hook dispatch: {actor:?}");
-    assert_ne!(actor.old_state_hash, actor.new_state_hash);
-    let out = join(node);
-    assert!(out.contains("APPLY={ok,"), "{out}");
-    assert!(
-        out.contains("step => 1"),
-        "hook filled the new field: {out}"
-    );
-    assert!(out.contains("count => 2"), "state preserved: {out}");
-    assert!(out.contains("ASK=2"), "{out}");
 }
 
 #[test]
@@ -1004,7 +951,7 @@ fn assert_mailbox_record_migration(startup_delay_ms: u64) {
          H = {{ridge_handle, Pid, _}} = ridge_rt:spawn_actor('{actor}', [], []),\n\
          H1 = maps:get('Note', '{parent}':'__ridge_record_versions'()),\n\
          ok = sys:suspend(Pid),\n\
-         ok = ridge_rt:send_op(H, {{store, #{{'__ridge_v' => {{'{parent}', 'Note', H1}}, text => <<\"hello\">>}}}}),\n\
+         ok = ridge_rt:send_op(H, {{store, #{{'__ridge_v' => {{'{parent}', 'Note', H1}}, text => <<\"hello\">>, tag => <<\"t\">>, mood => <<\"m\">>}}}}),\n\
          io:format(\"READY~n\"),\n\
          W = fun W() -> case filelib:is_file(\"{manifest_fwd}\") of true -> ok; false -> timer:sleep(50), W() end end,\n\
          W(),\n\
@@ -1015,15 +962,15 @@ fn assert_mailbox_record_migration(startup_delay_ms: u64) {
          halt(0).",
     );
     let node = spawn_streamed(&beam_dir, &eval);
-    apply_store_edit(&snap, &ws, |src| src.replace("text", "body"));
+    apply_store_edit(&snap, &ws, |src| drop_note_field(src, "tag"));
     let (lines, _stderr) = join_streamed(node);
     let out = lines.join("\n");
     assert!(out.contains("APPLY={ok,"), "{out}");
     assert!(
-        out.contains("body => <<\"hello\">>"),
+        out.contains("text => <<\"hello\">>"),
         "stale note migrated at receive: {out}"
     );
-    assert!(!out.contains("text =>"), "old field name gone: {out}");
+    assert!(!out.contains("tag =>"), "dropped field gone: {out}");
     let migrated = lines
         .iter()
         .find_map(|l| l.strip_prefix("MIGRATED="))
@@ -1058,7 +1005,7 @@ fn reload_migrates_record_chain_across_two_reloads() {
          H = {{ridge_handle, Pid, _}} = ridge_rt:spawn_actor('{actor}', [], []),\n\
          H1 = maps:get('Note', '{parent}':'__ridge_record_versions'()),\n\
          ok = sys:suspend(Pid),\n\
-         ok = ridge_rt:send_op(H, {{store, #{{'__ridge_v' => {{'{parent}', 'Note', H1}}, text => <<\"first\">>}}}}),\n\
+         ok = ridge_rt:send_op(H, {{store, #{{'__ridge_v' => {{'{parent}', 'Note', H1}}, text => <<\"first\">>, tag => <<\"t\">>, mood => <<\"m\">>}}}}),\n\
          io:format(\"READY~n\"),\n\
          W = fun W() -> case filelib:is_file(\"{manifest_fwd}\") of true -> ok; false -> timer:sleep(50), W() end end,\n\
          D = fun D() -> case filelib:is_file(\"{manifest_fwd}\") of true -> timer:sleep(50), D(); false -> ok end end,\n\
@@ -1067,7 +1014,7 @@ fn reload_migrates_record_chain_across_two_reloads() {
          io:format(\"APPLY1=~p~n\", [R1]),\n\
          io:format(\"GOT1=~p~n\", [ridge_rt:ask(H, {{get}}, 5000)]),\n\
          ok = sys:suspend(Pid),\n\
-         ok = ridge_rt:send_op(H, {{store, #{{'__ridge_v' => {{'{parent}', 'Note', H1}}, text => <<\"second\">>}}}}),\n\
+         ok = ridge_rt:send_op(H, {{store, #{{'__ridge_v' => {{'{parent}', 'Note', H1}}, text => <<\"second\">>, tag => <<\"t\">>, mood => <<\"m\">>}}}}),\n\
          D(), W(),\n\
          R2 = ridge_loader:apply(\"{manifest_fwd}\", ridge_loader:current_version()),\n\
          io:format(\"APPLY2=~p~n\", [R2]),\n\
@@ -1076,7 +1023,7 @@ fn reload_migrates_record_chain_across_two_reloads() {
     );
     let mut node = spawn_streamed(&beam_dir, &eval);
     // First reload: text → body.
-    apply_store_edit(&snap_v1, &ws, |src| src.replace("text", "body"));
+    apply_store_edit(&snap_v1, &ws, |src| drop_note_field(src, "tag"));
     wait_marker(&mut node, "GOT1=", std::time::Duration::from_secs(60));
     // Rebase: the on-disk snapshot is v2's now. Clear the manifest so the
     // node's deletion-poll re-arms, then apply the second edit (body → title).
@@ -1085,7 +1032,7 @@ fn reload_migrates_record_chain_across_two_reloads() {
     )
     .expect("parse v2 snapshot");
     std::fs::remove_file(&manifest).expect("clear manifest");
-    apply_store_edit(&snap_v2, &ws, |src| src.replace("body", "title"));
+    apply_store_edit(&snap_v2, &ws, |src| drop_note_field(src, "mood"));
     let (lines, _stderr) = join_streamed(node);
     let out = lines.join("\n");
     assert!(
@@ -1094,11 +1041,18 @@ fn reload_migrates_record_chain_across_two_reloads() {
     );
     assert!(out.contains("GOT1="), "{out}");
     // The second message rode BOTH upgrades with its v1 tag and landed as v3.
+    let got2 = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("GOT2="))
+        .expect("GOT2 marker");
     assert!(
-        out.contains("title => <<\"second\">>"),
+        got2.contains("text => <<\"second\">>"),
         "v1-tagged message reached v3 shape: {out}"
     );
-    assert!(!out.contains("text => <<\"second\">>"), "{out}");
+    assert!(
+        !got2.contains("tag =>") && !got2.contains("mood =>"),
+        "both dropped fields are gone: {out}"
+    );
 }
 
 #[test]
@@ -1125,7 +1079,7 @@ fn reload_drops_non_migratable_and_unknown_hash_messages() {
          R = ridge_loader:apply(\"{manifest_fwd}\", <<\"{base}\">>),\n\
          io:format(\"APPLY=~p~n\", [R]),\n\
          Before = ridge_rt:migration_count(),\n\
-         Bad = #{{'__ridge_v' => {{'{parent}', 'Note', 999999999}}, text => <<\"x\">>}},\n\
+         Bad = #{{'__ridge_v' => {{'{parent}', 'Note', 999999999}}, text => <<\"x\">>, tag => <<\"t\">>, mood => <<\"m\">>}},\n\
          ok = ridge_rt:send_op(H, {{store, Bad}}),\n\
          Got = ridge_rt:ask(H, {{get}}, 5000),\n\
          io:format(\"GOT=~p~n\", [Got]),\n\
@@ -1134,7 +1088,7 @@ fn reload_drops_non_migratable_and_unknown_hash_messages() {
          halt(0).",
     );
     let node = spawn_streamed(&beam_dir, &eval);
-    apply_store_edit(&snap, &ws, |src| src.replace("text", "body"));
+    apply_store_edit(&snap, &ws, |src| drop_note_field(src, "tag"));
     let (lines, stderr) = join_streamed(node);
     let out = lines.join("\n");
     assert!(out.contains("APPLY={ok,"), "{out}");
@@ -1157,130 +1111,6 @@ fn reload_drops_non_migratable_and_unknown_hash_messages() {
 }
 
 // ── Migration failure isolation with an application-provided replacement ────
-
-fn assert_one_actor_fallback_output(context: &str) {
-    let json = context
-        .lines()
-        .find_map(|line| line.strip_prefix("FALLBACK_JSON="))
-        .expect("fallback observations");
-    let fallback: serde_json::Value = serde_json::from_str(json).expect("valid fallback JSON");
-    assert_eq!(fallback["affected"], 1, "{context}");
-    assert_eq!(fallback["terminated"], 1, "{context}");
-    assert_eq!(fallback["replacement_status"], "not_observed", "{context}");
-    assert!(
-        fallback["termination_requested"]
-            .as_u64()
-            .is_some_and(|n| n <= 1),
-        "{context}"
-    );
-}
-
-#[test]
-fn reload_restarts_actor_with_throwing_migrate_hook() {
-    if !otp_available() {
-        eprintln!(
-            "erl/erlc not on PATH — skipping reload_restarts_actor_with_throwing_migrate_hook"
-        );
-        return;
-    }
-    let ws = common::make_counter_workspace();
-    let artefacts =
-        compile_workspace(CompileOptions::new(ws.path.clone()).with_emit(EmitArtefacts::Beam))
-            .expect("v1 compile");
-    assert!(
-        !artefacts
-            .diagnostics
-            .iter()
-            .any(|d| matches!(d.severity, ridge_diagnostics::Severity::Error)),
-        "v1 must compile clean: {:?}",
-        artefacts.diagnostics
-    );
-    let snap: WorkspaceSnapshot = serde_json::from_str(
-        &std::fs::read_to_string(snapshot_path_for(&ws.path, "debug")).expect("snapshot"),
-    )
-    .expect("parse snapshot");
-    let base = snapshot_vsn(&snap);
-    let manifest = manifest_path_for(&ws.path, "debug");
-    let _ = std::fs::remove_file(&manifest);
-    let beam_dir = artefacts
-        .beam_files
-        .iter()
-        .find_map(|p| p.parent())
-        .expect("beam dir")
-        .to_path_buf();
-    let beam_mod = actor_beam_of(&beam_dir);
-    let manifest_fwd = manifest.to_string_lossy().replace('\\', "/");
-    // Two instances of the same actor: P1 seeded to count=2 (the hook divides
-    // by `2 - old.count` and crashes for it), P2 left at count=0 (the hook
-    // lands step=5). A monitor process stands in for the supervisor: when P1
-    // dies it respawns the actor, which must come up on the NEW code with the
-    // init state. The upgrade itself must succeed and migrate P2.
-    let eval = format!(
-        "persistent_term:put(ridge_loader_vsn, <<\"{base}\">>),\n\
-         H1 = {{ridge_handle, P1, _}} = ridge_rt:spawn_actor('{beam_mod}', [], []),\n\
-         ok = ridge_rt:send_op(H1, {{tick}}),\n\
-         ok = ridge_rt:send_op(H1, {{tick}}),\n\
-         2 = ridge_rt:ask(H1, {{count}}, 5000),\n\
-         H2 = {{ridge_handle, P2, _}} = ridge_rt:spawn_actor('{beam_mod}', [], []),\n\
-         0 = ridge_rt:ask(H2, {{count}}, 5000),\n\
-         spawn(fun() ->\n\
-         \x20   Mref = monitor(process, P1),\n\
-         \x20   receive\n\
-         \x20       {{'DOWN', Mref, process, P1, _}} ->\n\
-         \x20           {{ridge_handle, Pn, _}} = ridge_rt:spawn_actor('{beam_mod}', [], []),\n\
-         \x20           register(reborn, Pn)\n\
-         \x20   end\n\
-         end),\n\
-         io:format(\"READY~n\"),\n\
-         W = fun W() -> case filelib:is_file(\"{manifest_fwd}\") of true -> ok; false -> timer:sleep(50), W() end end,\n\
-         W(),\n\
-         R = ridge_loader:apply(\"{manifest_fwd}\", <<\"{base}\">>),\n\
-         io:format(\"APPLY=~p~n\", [R]),\n\
-         io:format(\"FALLBACK_JSON=~s~n\", [json:encode(maps:get(actor_fallback, element(2,R)))]),\n\
-         timer:sleep(500),\n\
-         io:format(\"ALIVE1=~p~n\", [is_process_alive(P1)]),\n\
-         io:format(\"ASK2=~p~n\", [ridge_rt:ask(H2, {{count}}, 5000)]),\n\
-         io:format(\"STATE2=~p~n\", [sys:get_state(P2)]),\n\
-         case whereis(reborn) of\n\
-         \x20   undefined -> io:format(\"REBORN=none~n\");\n\
-         \x20   Pn2 -> io:format(\"REBORN=~p~n\", [sys:get_state(Pn2)])\n\
-         end,\n\
-         halt(0).",
-    );
-    let node = spawn_streamed(&beam_dir, &eval);
-    // Additive field + hook that crashes only when count = 2.
-    apply_edit_counter(&snap, &ws, &manifest, |src| {
-        src.replace(
-            "state count: Int = 0",
-            "state count: Int = 0\n    state step: Int = 0\n    migrate (old: Counter@1) -> Counter =\n        { count = old.count, step = 10 / (2 - old.count) }",
-        )
-    });
-    let (lines, _stderr) = join_streamed(node);
-    let out = lines.join("\n");
-    assert!(out.contains("APPLY={ok,"), "upgrade completes: {out}");
-    assert!(
-        out.contains("actors_migrated => 1"),
-        "the healthy sibling migrated: {out}"
-    );
-    assert!(
-        out.contains("actors_restarted => 1"),
-        "legacy fallback count remains compatible: {out}"
-    );
-    assert_one_actor_fallback_output(&out);
-    assert!(
-        out.contains("ALIVE1=false"),
-        "the failing actor was never resumed on corrupt state: {out}"
-    );
-    assert!(out.contains("ASK2=0"), "sibling serves requests: {out}");
-    assert!(
-        out.contains("STATE2=#{count => 0,step => 5}"),
-        "sibling state went through the hook: {out}"
-    );
-    assert!(
-        out.contains("REBORN=#{count => 0,step => 0}"),
-        "respawned actor boots the NEW code with init state: {out}"
-    );
-}
 
 // ── Production transport: apply_bundle ships beams as binaries ───────────────
 
@@ -1583,13 +1413,13 @@ fn reload_drop_structured_mode_emits_json() {
          W(),\n\
          R = ridge_loader:apply(\"{manifest_fwd}\", <<\"{base}\">>),\n\
          io:format(\"APPLY=~p~n\", [R]),\n\
-         Bad = #{{'__ridge_v' => {{'{parent}', 'Note', 999999999}}, text => <<\"x\">>}},\n\
+         Bad = #{{'__ridge_v' => {{'{parent}', 'Note', 999999999}}, text => <<\"x\">>, tag => <<\"t\">>, mood => <<\"m\">>}},\n\
          ok = ridge_rt:send_op(H, {{store, Bad}}),\n\
          io:format(\"GOT=~p~n\", [ridge_rt:ask(H, {{get}}, 5000)]),\n\
          halt(0).",
     );
     let node = spawn_streamed(&beam_dir, &eval);
-    apply_store_edit(&snap, &ws, |src| src.replace("text", "body"));
+    apply_store_edit(&snap, &ws, |src| drop_note_field(src, "tag"));
     let (lines, stderr) = join_streamed(node);
     let out = lines.join("\n");
     assert!(out.contains("APPLY={ok,"), "{out}");
@@ -1812,6 +1642,9 @@ fn reload_bundle_preflight_and_atomic_commit() {
         "malformed_actor",
         "unknown_actor",
         "malformed_rename",
+        "rename_requested",
+        "hook_requested",
+        "format_three",
         "duplicate_actor",
         "on_load",
         "not_purged",
@@ -2324,57 +2157,5 @@ fn reload_prod_node_death_is_a_clean_error() {
         flat.contains("RIDGE_RELOAD_ERR{badrpc,nodedown}")
             || flat.contains("RIDGE_RELOAD_ERR{badrpc,noconnection}"),
         "clean node-down error: {out}"
-    );
-}
-
-#[test]
-fn reload_prod_blue_green_restart_over_rpc() {
-    if !otp_available() {
-        eprintln!("erl/erlc not on PATH — skipping reload_prod_blue_green_restart_over_rpc");
-        return;
-    }
-    let ws = common::make_counter_workspace();
-    let node_name = format!("ridge_prod_bg_{}@127.0.0.1", std::process::id());
-    let cookie = "ridge_prod_cookie";
-    let (mut node, beam_dir) = boot_named_v1(&ws, &node_name, cookie);
-    await_ready(&mut node);
-
-    // The counter is seeded to count=2 by the harness; this hook divides by
-    // (2 - old.count) and crashes the actor inside its own code_change.
-    apply_edit(&node, &ws, |src| {
-        src.replace(
-            "state count: Int = 0",
-            "state count: Int = 0\n    state step: Int = 0\n    migrate (old: Counter@1) -> Counter =\n        { count = old.count, step = 10 / (2 - old.count) }",
-        )
-    });
-
-    let manifest_fwd = node.manifest_path.to_string_lossy().replace('\\', "/");
-    let beam_dir_fwd = beam_dir.to_string_lossy().replace('\\', "/");
-    let eval = prod_apply_eval(
-        &node_name,
-        &manifest_fwd,
-        &beam_dir_fwd,
-        &format!("<<\"{}\">>", node.base_vsn),
-        false,
-    );
-    let out = probe(cookie, &eval, 41);
-    let json_line = out
-        .lines()
-        .find_map(|l| l.strip_prefix("RIDGE_RELOAD_JSON "))
-        .unwrap_or_else(|| panic!("the upgrade completes with restarts: {out}"));
-    let report: serde_json::Value = serde_json::from_str(json_line).expect("valid JSON report");
-    assert_eq!(report["actors_migrated"], 0, "{json_line}");
-    assert_eq!(report["actors_restarted"], 1, "{json_line}");
-    assert_eq!(report["actor_fallback"]["affected"], 1, "{json_line}");
-    assert_eq!(report["actor_fallback"]["terminated"], 1, "{json_line}");
-    assert_eq!(
-        report["actor_fallback"]["replacement_status"], "not_observed",
-        "{json_line}"
-    );
-    let restarts = report["restarts"].as_array().expect("restarts array");
-    assert_eq!(restarts.len(), 1, "{json_line}");
-    assert!(
-        restarts[0]["reason"].is_string(),
-        "restart reasons are sanitized to text for JSON: {json_line}"
     );
 }

@@ -74,7 +74,7 @@
     exit_reason_to_ridge/1, describe_failure/3, print_failure/4,
     apply_code_change/2,
     migrate_message/1,
-    migrate_value/1, derive_record_migration/4, migration_count/0,
+    migrate_value/1, derive_record_migration/3, migration_count/0,
     set_migrate_report/1, invalidate_record_versions/1,
     diagnostics_to_stderr/0,
     mem_new/1, mem_insert/3, mem_all/2,
@@ -3470,29 +3470,22 @@ stop_handle(Handle) ->
 %% apply_code_change/2 — code_change helper every generated actor delegates to.
 %%
 %% Extra = {ridge_migrate, Instr} transforms the state map per the code
-%% loader's instructions: apply renames, fill added fields from the NEW
-%% module's defaults, then drop keys that no longer exist. The private
+%% loader's instructions: fill added fields from the NEW module's defaults,
+%% then drop keys that no longer exist. The private
 %% ridge_refresh_collections step follows schema migration and updates
 %% retained indexes, including those inside shape-current records.
 %% Other Extra values preserve the running state.
 apply_code_change(State, {ridge_migrate, Instr}) when is_map(State), is_map(Instr) ->
     try
-        Renames  = maps:get(renames, Instr, []),
         Added    = maps:get(added, Instr, []),
         Fields   = maps:get(fields, Instr, []),
         Defaults = maps:get(defaults, Instr, #{}),
-        S1 = lists:foldl(fun({From, To}, Acc) ->
-                case maps:take(From, Acc) of
-                    {V, Acc1} -> maps:put(To, V, Acc1);
-                    error -> Acc
-                end
-            end, State, Renames),
         S2 = lists:foldl(fun(F, Acc) ->
                 case maps:is_key(F, Acc) of
                     true  -> Acc;
                     false -> maps:put(F, maps:get(F, Defaults), Acc)
                 end
-            end, S1, Added),
+            end, State, Added),
         S3 = case Fields of
             [] -> S2;
             _  -> maps:with(Fields, S2)
@@ -3595,7 +3588,7 @@ migrate_tagged(Mod, Name, Hash, V, Mode) ->
                         {Hash, Fun} when is_function(Fun, 1) ->
                             bump_migration_count(),
                             %% Re-walk the result: multi-hop chains and nested
-                            %% stale values inside the hook's output.
+                            %% stale values inside the edge's output.
                             migrate_value(Fun(V), Mode);
                         _ ->
                             {error, {no_migration, Mod, Name, Hash}}
@@ -3693,25 +3686,14 @@ record_migration_edges(Mod) ->
         false -> error
     end.
 
-%% derive_record_migration/4 — the mechanical edge codegen emits for
-%% hole-free shape changes: drop removed fields, move renamed ones, re-tag
-%% with the current identity. Kept fields ride along untouched.
-derive_record_migration(Old, Renames, Removed, NewTag) when is_map(Old) ->
-    S1 = maps:without(Removed, Old),
-    S2 = lists:foldl(
-        fun({From, To}, Acc) ->
-            case maps:take(From, Acc) of
-                {Val, Acc1} -> maps:put(To, Val, Acc1);
-                error -> Acc
-            end
-        end,
-        S1,
-        Renames
-    ),
-    maps:put('__ridge_v', NewTag, S2).
+%% derive_record_migration/3 — the mechanical edge codegen emits for a
+%% shape change that only removes fields: drop them and re-tag with the
+%% current identity. Kept fields ride along untouched.
+derive_record_migration(Old, Removed, NewTag) when is_map(Old) ->
+    maps:put('__ridge_v', NewTag, maps:without(Removed, Old)).
 
 %% migration_count/0 — node-local diagnostic counter of attempted record
-%% migration edges. Incremented before the hook, including failed attempts;
+%% migration edges. Incremented before the edge runs, including failed attempts;
 %% lazy and multi-hop traversal is not a per-message or per-reload count.
 %% The read/update is not atomic accounting for concurrent migrations.
 migration_count() ->

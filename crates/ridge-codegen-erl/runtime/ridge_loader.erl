@@ -448,10 +448,12 @@ validate_manifest(Mf, ExpectedVsn) when is_map(Mf) ->
     Base = required_version(<<"base_vsn">>, Mf),
     require(Base =:= ExpectedVsn, {manifest_base_version_mismatch, ExpectedVsn, Base}),
     _ = required_version(<<"new_vsn">>, Mf),
-    %% Format was optional in the original transport. Keep formats 1 and 2
+    %% Format was optional in the original transport. Keep formats 1 to 3
     %% and the original omitted-field form, but reject unknown revisions.
+    %% Format 3 dropped `renames` and `migrate_hook`; an older manifest that
+    %% still asks for either is refused in validate_actor/3.
     Format = maps:get(<<"format">>, Mf, 1),
-    require(Format =:= 1 orelse Format =:= 2, {invalid_field, <<"format">>}),
+    require(lists:member(Format, [1, 2, 3]), {invalid_field, <<"format">>}),
     Modules = maps:get(<<"modules">>, Mf, undefined),
     Names = unique_names(Modules, modules),
     Actors = maps:get(<<"actors">>, Mf, undefined),
@@ -465,18 +467,21 @@ validate_actor(A, Modules, Seen) when is_map(A) ->
     require(valid_name(Beam), {invalid_name, actor}),
     require(maps:is_key(Beam, Modules), {actor_not_in_modules, Beam}),
     require(not maps:is_key(Beam, Seen), {duplicate_name, actors, Beam}),
-    Renames = maps:get(<<"renames">>, A, undefined),
+    %% Field renames and user migrate hooks are no longer performed. A
+    %% manifest from an older planner may still carry the keys; an empty or
+    %% false value is harmless, anything else asks for a migration this
+    %% loader would silently skip, so it is refused.
+    Renames = maps:get(<<"renames">>, A, []),
     require(is_list(Renames), {invalid_field, renames, Beam}),
-    _ = lists:foldl(fun
-        ([From, To], {Sources, Targets}) ->
-            require(valid_name(From) andalso valid_name(To), {invalid_field, renames, Beam}),
-            require(not maps:is_key(From, Sources) andalso not maps:is_key(To, Targets),
-                    {duplicate_rename, Beam}),
-            {Sources#{From => true}, Targets#{To => true}};
-        (_, _) -> reject({invalid_field, renames, Beam})
-    end, {#{}, #{}}, Renames),
-    require(is_boolean(maps:get(<<"migrate_hook">>, A, false)),
-            {invalid_field, migrate_hook, Beam}),
+    lists:foreach(fun
+        ([From, To]) ->
+            require(valid_name(From) andalso valid_name(To), {invalid_field, renames, Beam});
+        (_) -> reject({invalid_field, renames, Beam})
+    end, Renames),
+    require(Renames =:= [], {unsupported_field, renames, Beam}),
+    Hook = maps:get(<<"migrate_hook">>, A, false),
+    require(is_boolean(Hook), {invalid_field, migrate_hook, Beam}),
+    require(Hook =:= false, {unsupported_field, migrate_hook, Beam}),
     [require(is_integer(maps:get(K, A, 0)), {invalid_field, K, Beam})
      || K <- [<<"old_state_hash">>, <<"new_state_hash">>]],
     Seen#{Beam => true};
@@ -510,11 +515,6 @@ do_apply(Mf, Started, LoadFun, LoadCtx, Opts) ->
     ActorMigs = [
         #{
             beam => binary_to_atom(maps:get(<<"beam">>, A)),
-            renames => [
-                {binary_to_atom(F), binary_to_atom(T)}
-                || [F, T] <- maps:get(<<"renames">>, A)
-            ],
-            migrate_hook => maps:get(<<"migrate_hook">>, A, false),
             old_state_hash => maps:get(<<"old_state_hash">>, A, 0)
         }
         || A <- ActorMigs0
@@ -1072,26 +1072,16 @@ migrate_actors(Pids, ActorMigs, OldFieldsByMod) ->
         case [A || A = #{beam := B} <- ActorMigs, B =:= M] of
             [] ->
                 {Mig, Rst};
-            [Entry] ->
-                Extra = case maps:get(migrate_hook, Entry, false) of
-                    true ->
-                        %% The actor's new code carries user migrate hooks:
-                        %% code_change dispatches on the OLD state-shape hash
-                        %% and the hook takes precedence over automatic
-                        %% rename/default instructions.
-                        {ridge_migrate_hook, maps:get(old_state_hash, Entry, 0)};
-                    false ->
-                        NewFields = M:'__ridge_state_fields'(),
-                        Defaults = M:'__ridge_state_defaults'(),
-                        OldFields = maps:get(M, OldFieldsByMod, []),
-                        Added = [F || F <- NewFields, not lists:member(F, OldFields)],
-                        {ridge_migrate, #{
-                            renames => maps:get(renames, Entry),
-                            added => Added,
-                            fields => NewFields,
-                            defaults => Defaults
-                        }}
-                end,
+            [_Entry] ->
+                NewFields = M:'__ridge_state_fields'(),
+                Defaults = M:'__ridge_state_defaults'(),
+                OldFields = maps:get(M, OldFieldsByMod, []),
+                Added = [F || F <- NewFields, not lists:member(F, OldFields)],
+                Extra = {ridge_migrate, #{
+                    added => Added,
+                    fields => NewFields,
+                    defaults => Defaults
+                }},
                 case migrate_actor(P, M, Extra) of
                     ok -> {[P | Mig], Rst};
                     {fallback, Failure} -> {Mig, [Failure | Rst]}

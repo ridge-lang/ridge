@@ -39,7 +39,6 @@ pub mod instantiate;
 pub mod interp;
 mod is_predicate;
 mod local_constraints;
-mod migrate;
 pub mod pipe_propagate;
 pub mod prelude;
 mod projections;
@@ -320,9 +319,10 @@ pub fn typecheck_workspace(ws: &ResolvedWorkspace) -> TypecheckResult {
 /// Type-check the entire workspace with the previous build's version
 /// history injected.
 ///
-/// `migrate` hooks resolve `Name@N` references against `history`. The driver
-/// builds the history from the on-disk snapshot, mirroring how it seeds beam
-/// target names; tooling without a snapshot passes an empty one.
+/// The history rides on the typed workspace so lowering can emit derived
+/// record migrations. The driver builds it from the on-disk snapshot,
+/// mirroring how it seeds beam target names; tooling without a snapshot passes
+/// an empty one.
 #[must_use]
 #[expect(
     clippy::too_many_lines,
@@ -592,11 +592,6 @@ pub fn typecheck_workspace_with_history(
             &symbol_tables,
             &exported_schemes,
         );
-        let migrate_ctx = crate::migrate::MigrateHistoryCtx {
-            history,
-            module_fqns: &module_fqns,
-            checked_tycon_names: &actual_module_tycon_names,
-        };
         let result = typecheck_module_inner(
             rm.id,
             &ast,
@@ -616,7 +611,6 @@ pub fn typecheck_workspace_with_history(
             &b,
             Some((&class_table, &instance_env)),
             &local_registries,
-            &migrate_ctx,
             ws.graph.is_stdlib,
             &tycon_origins,
         );
@@ -813,20 +807,12 @@ pub fn typecheck_module_incremental(
         .iter()
         .map(|d| (d.name.clone(), d.id))
         .collect();
-    // Migrate hooks resolve against the same history the full check ran with
-    // (kept on the typed workspace), so an incremental recheck of a module
-    // with `migrate` members does not degrade to spurious T049s.
     let module_fqns: Vec<String> = ws
         .graph
         .modules
         .iter()
         .map(|m| m.fully_qualified_name.clone())
         .collect();
-    let migrate_ctx = crate::migrate::MigrateHistoryCtx {
-        history: &typed_ws.version_history,
-        module_fqns: &module_fqns,
-        checked_tycon_names: &module_tycon_names,
-    };
     let result = typecheck_module_inner(
         module_id,
         &ast,
@@ -847,7 +833,6 @@ pub fn typecheck_module_incremental(
         b,
         Some((&typed_ws.class_table, &typed_ws.instance_env)),
         &std::cell::OnceCell::new(),
-        &migrate_ctx,
         ws.graph.is_stdlib,
         // The arena here has already been through a full check, so it carries
         // user types too; `TyConOrigins` keeps them out of the compiler-name
@@ -1074,7 +1059,7 @@ fn typecheck_actor_bodies(
                         &monoscheme,
                     );
                 }
-                ActorMember::State(_) | ActorMember::Mailbox(_) | ActorMember::Migrate(_) => {}
+                ActorMember::State(_) | ActorMember::Mailbox(_) => {}
             }
         }
     }
@@ -1261,7 +1246,6 @@ fn typecheck_module_inner(
         &crate::class_env::InstanceEnv,
     )>,
     local_registries: &std::cell::OnceCell<std::sync::Arc<crate::local_constraints::Registries>>,
-    migrate_ctx: &crate::migrate::MigrateHistoryCtx<'_>,
     is_stdlib: bool,
     tycon_origins: &crate::cross_module::TyConOrigins,
 ) -> ModuleTypecheckResult {
@@ -1532,15 +1516,6 @@ fn typecheck_module_inner(
     // for `BinOp::Div`) can't tell which family to pick and fall back to the
     // Int default, which emits `erlang:div/2` and crashes on Float operands.
     typecheck_actor_bodies(&mut ctx, b, ast, arena);
-
-    // Step D2b: Migrate hooks — checked last, when every tycon and scheme is
-    // final. The own-module FQN keys the injected history lookups.
-    let own_fqn = migrate_ctx
-        .module_fqns
-        .get(id.0 as usize)
-        .cloned()
-        .unwrap_or_default();
-    crate::migrate::typecheck_migrate_hooks(&mut ctx, b, ast, arena, migrate_ctx, &own_fqn);
 
     // Step D3: Type-check instance method bodies. They are otherwise never
     // inferred, so node_types carries nothing for the expressions inside them and

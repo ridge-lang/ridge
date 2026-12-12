@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use ridge_codegen_erl::module::beam_name_for_fqn;
 use ridge_diagnostics::Severity;
 use ridge_reload::diff::{diff, ChangeSet, ModuleChange, SymbolChange};
-use ridge_reload::scaffold::{self, FieldAction};
 use ridge_reload::snapshot::extract_snapshot;
 use ridge_resolve::{ModuleId, ResolvedWorkspace};
 use rustc_hash::FxHasher;
@@ -110,22 +109,19 @@ pub fn reload_check(
 
 /// Version of the upgrade manifest format written by [`plan_reload`].
 ///
-/// Format 2 adds `migrate_hook`, `old_state_hash`, and `new_state_hash` to
-/// actor entries. The production loader accepts formats 1 and 2 (and the
-/// original omitted field); older actor entries load through key defaults.
-pub const UPGRADE_MANIFEST_FORMAT: u32 = 2;
+/// Format 2 added `old_state_hash` and `new_state_hash` to actor entries.
+/// Format 3 drops the per-actor `renames` and `migrate_hook` keys: field
+/// renames are no longer inferred and user migrate hooks no longer exist.
+/// The production loader accepts formats 1 to 3 (and the original omitted
+/// field) and refuses an older manifest that still asks for a rename or a
+/// hook.
+pub const UPGRADE_MANIFEST_FORMAT: u32 = 3;
 
 /// Per-actor migration instructions carried by the upgrade manifest.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ActorMigration {
     /// Target module name of the actor (`<parent>_<actor_lowercase>`).
     pub beam: String,
-    /// `[from, to]` state-field renames, from the rename heuristic.
-    pub renames: Vec<[String; 2]>,
-    /// The actor's NEW source declares `migrate` members: the loader sends
-    /// `{ridge_migrate_hook, old_state_hash}` instead of `{ridge_migrate, _}`.
-    #[serde(default)]
-    pub migrate_hook: bool,
     /// State shape hash of the OLD build (the FROM edge key the generated
     /// `code_change` clause matches). Narrowed to the signed two's-complement
     /// representation the runtime tags carry, so the JSON value round-trips
@@ -209,7 +205,7 @@ pub fn plan_reload(
     let new_snapshot = extract_snapshot(&artefacts.resolved, &artefacts.typed, Some(old_snapshot));
     let cs = diff(old_snapshot, &new_snapshot);
     let report = ridge_reload::check::check(&cs);
-    if !report.is_reloadable() || report.has_holes() {
+    if !report.is_reloadable() {
         return Ok(ReloadPlan {
             report,
             new_snapshot,
@@ -311,8 +307,7 @@ fn build_manifest(
 }
 
 /// One manifest entry per actor whose state shape changed, carrying the
-/// rename instructions the loader cannot derive at runtime plus the hook
-/// dispatch data (old/new state hashes) the loader cannot know at all.
+/// old and new state hashes the loader cannot know on its own.
 fn actor_migrations(
     cs: &ChangeSet,
     id_of: &HashMap<&str, ModuleId>,
@@ -325,30 +320,14 @@ fn actor_migrations(
             continue;
         };
         for s in symbols {
-            let SymbolChange::ActorStateChanged {
-                name,
-                old_state,
-                new_state,
-                ..
-            } = s
-            else {
+            let SymbolChange::ActorStateChanged { name, .. } = s else {
                 continue;
             };
-            let plan = scaffold::state_plan(old_state, new_state);
-            let renames = plan
-                .iter()
-                .filter_map(|a| match a {
-                    FieldAction::Rename { from, to } => Some([from.clone(), to.clone()]),
-                    _ => None,
-                })
-                .collect();
-            let (old_hash, new_hash, hook) = actor_hash_info(old_snapshot, new_snapshot, fqn, name);
+            let (old_hash, new_hash) = actor_hash_info(old_snapshot, new_snapshot, fqn, name);
             if let Some(id) = id_of.get(fqn.as_str()) {
                 if let Ok(beam) = beam_name_for_fqn(fqn, *id) {
                     out.push(ActorMigration {
                         beam: format!("{beam}_{}", name.to_lowercase()),
-                        renames,
-                        migrate_hook: hook,
                         old_state_hash: old_hash,
                         new_state_hash: new_hash,
                     });
@@ -359,37 +338,30 @@ fn actor_migrations(
     out
 }
 
-/// `(old hash, new hash, hook?)` for one actor from the two snapshots.
+/// `(old hash, new hash)` for one actor from the two snapshots.
 ///
-/// A pre-history snapshot carries hash 0 — the loader still sends the hook
-/// form when `hook` is set; a zero old-hash simply matches no clause and the
-/// actor resumes on old state with a loud error (the existing failure
-/// semantics for an unmigratable actor).
+/// A pre-history snapshot carries hash 0.
 fn actor_hash_info(
     old: &WorkspaceSnapshot,
     new: &WorkspaceSnapshot,
     fqn: &str,
     name: &str,
-) -> (i64, i64, bool) {
-    let lookup = |snap: &WorkspaceSnapshot| -> Option<(u64, bool)> {
+) -> (i64, i64) {
+    let lookup = |snap: &WorkspaceSnapshot| -> Option<u64> {
         match snap.modules.get(fqn)?.symbols.get(name)? {
-            ridge_reload::snapshot::SymbolSnapshot::Actor {
-                hash,
-                migrate_edges,
-                ..
-            } => Some((*hash, !migrate_edges.is_empty())),
+            ridge_reload::snapshot::SymbolSnapshot::Actor { hash, .. } => Some(*hash),
             _ => None,
         }
     };
-    let (old_hash, _) = lookup(old).unwrap_or((0, false));
-    let (new_hash, hook) = lookup(new).unwrap_or((0, false));
+    let old_hash = lookup(old).unwrap_or(0);
+    let new_hash = lookup(new).unwrap_or(0);
     // The runtime matches these against signed tag values: narrow to the same
     // two's-complement representation the code generator emits.
     #[allow(clippy::cast_possible_wrap)]
     let old_narrowed = old_hash as i64;
     #[allow(clippy::cast_possible_wrap)]
     let new_narrowed = new_hash as i64;
-    (old_narrowed, new_narrowed, hook)
+    (old_narrowed, new_narrowed)
 }
 
 /// Read the profile's stored snapshot, if it exists and parses.

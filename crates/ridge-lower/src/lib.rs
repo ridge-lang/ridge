@@ -188,7 +188,7 @@ pub fn lower_module(
     module_names: &FxHashMap<ModuleId, String>,
 ) -> (LoweredModule, Vec<error::LowerError>) {
     let mut ctx = LowerCtx::new(typed.id, &typed.node_types, &ws.builtins);
-    // The module FQN keys version-history lookups for `migrate` hooks.
+    // The module FQN tells stdlib modules apart and keys own-module evidence.
     module_fqn.clone_into(&mut ctx.module_fqn);
     ctx.module_names.clone_from(module_names);
     // Attach workspace-level context (tycons + builtins) for `with` schema

@@ -2,8 +2,8 @@
 
 `ridge run --reload` applies compatible edits to a persistent development
 runtime. `ridge reload --node` applies a prepared bundle to a running target.
-Both paths support body changes, compatible state changes and explicit pure
-migration hooks, with the startup and recovery boundaries described below.
+Both paths support body changes and compatible state changes, with the startup
+and recovery boundaries described below.
 `ridge reload --check` reports incompatible changes before applying them.
 The Erlang backend requires OTP 27 or later, with current security patches.
 
@@ -15,10 +15,9 @@ phase, and a failed actor needs application-configured supervision to return.
 Runtime and stdlib changes require a cold rebuild and restart.
 
 Records carry version identity and are migrated lazily when stale values are
-visited. Explicit history and derived migration edges support compatible
+visited. Recorded history and derived migration edges support compatible
 evolution. Values with no applicable migration chain are reported and dropped
-at receive time. Pure migration hooks can still throw or fail to terminate;
-pure typing does not imply a successful or reversible execution.
+at receive time.
 
 ## Code commit and actor recovery
 
@@ -32,7 +31,8 @@ pure typing does not imply a successful or reversible execution.
 | Client result missing | Query the reserved operation; lack of acknowledgement does not authorize replay or establish rejection. |
 
 Production bundles are checked before actors are suspended: manifest and option
-types, unique module and actor names, rename entries, exact correspondence
+types, unique module and actor names, the absence of rename or hook requests
+from older planners, exact correspondence
 between modules and blobs, and actual bytecode/module identity. Missing, extra,
 duplicate or malformed entries are rejected with the affected field or module.
 A preflight rejection leaves current code, version, evidence generations and
@@ -297,7 +297,7 @@ does not infer termination counts from `actors_restarted`.
 
 The legacy `messages_migrated` field is a snapshot of `migration_count/0`, a
 node-local diagnostic counter of attempted record-migration edges. It increments
-before invoking a migration hook, including an attempt that throws. Nested data
+before each edge runs, including an attempt that fails. Nested data
 and multi-hop chains can contribute several increments for one message; lazy
 migration may happen after the upgrade, and other stale retained values can
 contribute too. The counter is not reset at reload boundaries and concurrent
@@ -370,7 +370,8 @@ term charge, not an exact process-heap measurement or a language-level limit.
 
 Record and actor migration are implemented through explicit history and checked
 structural changes. `ridge reload --check` classifies changes using the stored
-baseline and newly compiled program. It can offer migration scaffolds; an
+baseline and newly compiled program. Removed fields are dropped and added actor
+state starts at its initial value; a rename is never inferred, and an
 incompatible verdict requires a cold restart. Adding history does not imply that
 arbitrary old closures or values held outside the migrated state were rewritten.
 

@@ -835,31 +835,6 @@ pub enum TypeError {
         span: Span,
     },
 
-    // ── T049 ─────────────────────────────────────────────────────────────────
-    /// A versioned type reference (`User@1`) named a version the compiler has
-    /// no record of. The snapshot history is empty on a fresh build, so any
-    /// `Name@N` reference fails until at least one previous build exists.
-    UnknownTypeVersion {
-        /// The referenced type or actor-state name.
-        name: String,
-        /// The referenced ordinal.
-        ordinal: u32,
-        /// Where the versioned reference appears.
-        span: Span,
-    },
-
-    // ── T050 ─────────────────────────────────────────────────────────────────
-    /// Two `migrate` members on the same type or actor cover the same
-    /// version edge. Each edge may be migrated exactly once.
-    DuplicateMigration {
-        /// The owning type or actor name.
-        name: String,
-        /// The duplicated ordinal.
-        ordinal: u32,
-        /// Where the duplicate member appears.
-        span: Span,
-    },
-
     // ── T051 ─────────────────────────────────────────────────────────────────
     /// An `instance` head has a form the dispatcher cannot key on. The only
     /// reachable case today is a function-type head whose arity exceeds the
@@ -1129,8 +1104,6 @@ impl TypeError {
             Self::ConflictingFunDep { .. } => "T046",
             Self::InsertShapeFullEntity { .. } => "T047",
             Self::ActorCallbackSignature { .. } => "T048",
-            Self::UnknownTypeVersion { .. } => "T049",
-            Self::DuplicateMigration { .. } => "T050",
             Self::UnsupportedInstanceHead { .. } => "T051",
             Self::ArithmeticOnNonNumeric { .. } => "T052",
             Self::MainHasParams { .. } => "T053",

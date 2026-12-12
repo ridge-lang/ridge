@@ -38,7 +38,6 @@
 //! - `P033 LetInNotSupported`
 //! - `P034 GuardKeywordInMatch`
 //! - `P035 RecordUpdateSyntax`
-//! - `P036 VersionedRefOutsideMigrate`
 //!
 //! Guidance for common syntax traps from C-family languages adds:
 //! - `P037 IndexSyntaxNotSupported`
@@ -342,21 +341,6 @@ pub enum ParseError {
         record: String,
     },
 
-    /// P036 — a versioned type reference (`Name@N`) appeared outside a
-    /// `migrate` signature. Versioned refs name a PREVIOUS shape of a type
-    /// and are meaningful only as the `old` parameter of a `migrate` hook.
-    #[error(
-        "versioned type reference `{name}@{version}` is only allowed inside a `migrate` signature"
-    )]
-    VersionedRefOutsideMigrate {
-        /// Source location of the `@N` suffix.
-        span: Span,
-        /// The type name that carried the suffix.
-        name: String,
-        /// The ordinal that was rejected here.
-        version: String,
-    },
-
     /// P037 — an expression was immediately followed by `[` with no
     /// intervening whitespace: the C-family `xs[i]` index spelling. Coming
     /// from C, Rust, Python, Java, or Go this is the natural way to fetch a
@@ -451,7 +435,6 @@ impl ParseError {
             Self::LetInNotSupported { .. } => "P033",
             Self::GuardKeywordInMatch { .. } => "P034",
             Self::RecordUpdateSyntax { .. } => "P035",
-            Self::VersionedRefOutsideMigrate { .. } => "P036",
             Self::IndexSyntaxNotSupported { .. } => "P037",
             Self::BangNegationNotSupported { .. } => "P038",
             Self::MatchBraceBlock { .. } => "P039",
@@ -486,7 +469,6 @@ impl ParseError {
             | Self::LetInNotSupported { span }
             | Self::GuardKeywordInMatch { span }
             | Self::RecordUpdateSyntax { span, .. }
-            | Self::VersionedRefOutsideMigrate { span, .. }
             | Self::IndexSyntaxNotSupported { span }
             | Self::BangNegationNotSupported { span }
             | Self::MatchBraceBlock { span }

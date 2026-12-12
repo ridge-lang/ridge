@@ -127,8 +127,8 @@ impl ReloadArgs {
 
 /// Execute `ridge reload`.
 ///
-/// Exit status: for `--check`, success only when the report is reloadable
-/// and no scaffold still has holes; for `--node`, success only when the
+/// Exit status: for `--check`, success only when the report is reloadable;
+/// for `--node`, success only when the
 /// node accepted and applied the upgrade.
 ///
 /// # Errors
@@ -173,8 +173,7 @@ pub fn execute(args: &ReloadArgs, cwd: &Path) -> Result<(), CliError> {
 
     print_reload_rejection(&report);
 
-    let ok = report.is_reloadable() && !report.has_holes();
-    if ok {
+    if report.is_reloadable() {
         Ok(())
     } else {
         Err(CliError::AlreadyReported)
@@ -524,7 +523,7 @@ fn default_cookie() -> String {
 /// Shared by `ridge reload --check` and the `ridge run --reload` rejection
 /// path.
 pub(crate) fn print_reload_rejection(report: &CheckReport) {
-    let (mut compatible, mut auto, mut migrate, mut incompatible) = (0u32, 0u32, 0u32, 0u32);
+    let (mut compatible, mut auto, mut incompatible) = (0u32, 0u32, 0u32);
     for v in &report.verdicts {
         // Module-level rows repeat the FQN as the symbol; print it once.
         let target = if v.symbol == v.module {
@@ -541,16 +540,6 @@ pub(crate) fn print_reload_rejection(report: &CheckReport) {
                 auto += 1;
                 println!("auto-migrate    {target}: {note}");
             }
-            Verdict::CompatibleViaMigration { note } => {
-                auto += 1;
-                println!("migrate-hook    {target}: {note}");
-            }
-            Verdict::RequiresMigration { scaffold, .. } => {
-                migrate += 1;
-                println!(
-                    "needs-migration {target} — apply this scaffold and re-check:\n{scaffold}"
-                );
-            }
             Verdict::Incompatible { reason } => {
                 incompatible += 1;
                 println!("incompatible    {target}: {reason}");
@@ -558,10 +547,13 @@ pub(crate) fn print_reload_rejection(report: &CheckReport) {
         }
     }
 
-    let ok = report.is_reloadable() && !report.has_holes();
     println!(
-        "{}: {compatible} compatible, {auto} auto/hook-migrated, {migrate} need migration, {incompatible} incompatible",
-        if ok { "reloadable" } else { "not reloadable" },
+        "{}: {compatible} compatible, {auto} auto-migrated, {incompatible} incompatible",
+        if report.is_reloadable() {
+            "reloadable"
+        } else {
+            "not reloadable"
+        },
     );
 }
 

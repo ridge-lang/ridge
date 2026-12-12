@@ -49,27 +49,10 @@ fn additive_state_field_produces_manifest_with_actor_entry() {
     assert!(manifest.modules.iter().any(|m| m.ends_with("_counter")));
     let actor = manifest.actors.first().expect("actor entry");
     assert!(actor.beam.ends_with("_counter"));
-    assert!(actor.renames.is_empty());
     // The manifest file was written next to the snapshot.
     let written =
         std::fs::read_to_string(manifest_path_for(&ws.path, "debug")).expect("manifest file");
     assert!(written.contains("\"base_vsn\""));
-}
-
-#[test]
-fn renamed_state_field_produces_rename_instruction() {
-    let ws = common::make_counter_workspace();
-    let plan = plan_after_edit(&ws, |src| {
-        src.replace("state count: Int = 0", "state total: Int = 0")
-            .replace("count <- count + 1", "total <- total + 1")
-            .replace("        count\n", "        total\n")
-    });
-    let manifest = plan.manifest.expect("pure rename must be reloadable");
-    let actor = manifest.actors.first().expect("actor entry");
-    assert_eq!(
-        actor.renames,
-        vec![["count".to_string(), "total".to_string()]]
-    );
 }
 
 #[test]
@@ -113,32 +96,42 @@ fn retyped_state_field_yields_no_manifest() {
             .replace("on count () -> Int =", "on count () -> Text =")
     });
     assert!(plan.manifest.is_none());
-    assert!(plan.report.has_holes());
+    assert!(!plan.report.is_reloadable());
 }
 
 #[test]
-fn actor_with_migrate_hook_produces_hook_manifest_entry() {
+fn rename_shaped_state_change_yields_no_manifest() {
+    // `count` disappears and `total` of the same type appears. That is what a
+    // rename looks like, but it is never treated as one: the plan refuses, so
+    // both `ridge reload --node` and the dev loop (which share this planner)
+    // say why instead of starting `total` at 0 behind the user's back.
     let ws = common::make_counter_workspace();
     let plan = plan_after_edit(&ws, |src| {
-        src.replace(
-            "state count: Int = 0",
-            "state count: Int = 0\n    state step: Int = 1\n    migrate (old: Counter@1) -> Counter =\n        { count = old.count, step = 1 }",
-        )
+        src.replace("state count: Int = 0", "state total: Int = 0")
+            .replace("count <- count + 1", "total <- total + 1")
+            .replace("        count\n", "        total\n")
     });
-    let manifest = plan.manifest.expect("hook edit must be reloadable");
-    let actor = manifest.actors.first().expect("actor entry");
-    assert!(actor.migrate_hook, "hook dispatch requested: {actor:?}");
-    assert_ne!(actor.old_state_hash, 0);
-    assert_ne!(actor.new_state_hash, 0);
-    assert_ne!(actor.old_state_hash, actor.new_state_hash);
+    assert!(plan.manifest.is_none());
+    assert!(!plan.report.is_reloadable());
+    let reasons: Vec<String> = plan
+        .report
+        .verdicts
+        .iter()
+        .filter_map(|v| match &v.verdict {
+            ridge_driver::reload::Verdict::Incompatible { reason } => Some(reason.clone()),
+            _ => None,
+        })
+        .collect();
     assert!(
-        actor.renames.is_empty(),
-        "hooks carry no rename instructions"
+        reasons.iter().any(|r| r.contains(
+            "lost state `count` and gained `total` of the same type; renames are not carried over"
+        )),
+        "{reasons:?}"
     );
 }
 
 #[test]
-fn automatic_migration_keeps_hook_flag_off() {
+fn automatic_migration_carries_state_hashes() {
     let ws = common::make_counter_workspace();
     let plan = plan_after_edit(&ws, |src| {
         src.replace(
@@ -153,5 +146,7 @@ fn automatic_migration_keeps_hook_flag_off() {
         .first()
         .expect("actor")
         .clone();
-    assert!(!actor.migrate_hook);
+    assert_ne!(actor.old_state_hash, 0);
+    assert_ne!(actor.new_state_hash, 0);
+    assert_ne!(actor.old_state_hash, actor.new_state_hash);
 }

@@ -182,6 +182,11 @@ pub const RETIRED: &[RetiredCode] = &[
         see: Some("L109"),
     },
     RetiredCode {
+        code: "P036",
+        summary: "Reported a versioned type reference (`Name@N`) outside a `migrate` signature. The `migrate` hooks and the `Name@N` form were removed before release; the `@` is now an ordinary parse error.",
+        see: None,
+    },
+    RetiredCode {
         code: "R019",
         summary: "Reserved for an unknown capability keyword in resolution. Parsed capabilities use a closed enum, so an unknown capability value cannot reach this pass.",
         see: None,
@@ -205,6 +210,16 @@ pub const RETIRED: &[RetiredCode] = &[
         code: "T028",
         summary: "Reserved for a closed record pattern missing required fields. That condition is reported by the shared missing-field diagnostic; a rest pattern permits omitted fields.",
         see: Some("T004"),
+    },
+    RetiredCode {
+        code: "T049",
+        summary: "Reported a versioned type reference (`User@1`) naming a version the compiler had no record of. It belonged to the `migrate` hooks, which were removed before release.",
+        see: None,
+    },
+    RetiredCode {
+        code: "T050",
+        summary: "Reported two `migrate` members covering the same version edge. It belonged to the `migrate` hooks, which were removed before release.",
+        see: None,
     },
 ];
 
@@ -987,12 +1002,6 @@ pub const REGISTRY: &[CodeEntry] = &[
         summary: "Record update was written `{ record with … }` (the OCaml/Elm/F# spelling).",
     },
     CodeEntry {
-        code: "P036",
-        variants: &["VersionedRefOutsideMigrate"],
-        owner: "ridge-parser",
-        summary: "A versioned type reference (`Name@N`) appeared outside a `migrate` signature.",
-    },
-    CodeEntry {
         code: "P037",
         variants: &["IndexSyntaxNotSupported"],
         owner: "ridge-parser",
@@ -1549,18 +1558,6 @@ pub const REGISTRY: &[CodeEntry] = &[
         variants: &["ActorCallbackSignature"],
         owner: "ridge-typecheck",
         summary: "An actor callback's declared parameters do not match the shape the runtime delivers.",
-    },
-    CodeEntry {
-        code: "T049",
-        variants: &["UnknownTypeVersion"],
-        owner: "ridge-typecheck",
-        summary: "A versioned type reference (`User@1`) named a version the compiler has no record of.",
-    },
-    CodeEntry {
-        code: "T050",
-        variants: &["DuplicateMigration"],
-        owner: "ridge-typecheck",
-        summary: "Two `migrate` members on the same type or actor cover the same version edge.",
     },
     CodeEntry {
         code: "T051",

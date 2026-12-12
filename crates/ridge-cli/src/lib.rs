@@ -101,8 +101,8 @@ pub enum RidgeCommand {
     ///
     /// `ridge reload --check` diffs the last build's snapshot against the
     /// current source and reports, per public symbol, whether a reload would
-    /// be compatible, need a generated migration, or be incompatible. Exit
-    /// code is 0 only when the report is reloadable with no scaffold holes.
+    /// be compatible, migrate automatically, or be incompatible (with the
+    /// reason). Exit code is 0 only when the report is reloadable.
     /// `ridge reload --node` applies the upgrade to a running node over
     /// Erlang distribution.
     Reload(cmd::reload::ReloadArgs),

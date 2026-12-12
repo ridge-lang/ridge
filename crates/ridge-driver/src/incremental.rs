@@ -492,14 +492,8 @@ fn registry_hash_inner(module: &Module, positions: bool) -> u64 {
             // An alias or a type without its own deriving clause can be a field
             // of a derived type elsewhere, including a private declaration.
             Item::Type(decl) => parts.push(format!(
-                "T|{:?}|{:?}|{:?}|{:?}|{}|{:?}|{:?}",
-                decl.name,
-                decl.params,
-                decl.body,
-                decl.deriving,
-                decl.opaque,
-                decl.version,
-                decl.span,
+                "T|{:?}|{:?}|{:?}|{:?}|{}|{:?}",
+                decl.name, decl.params, decl.body, decl.deriving, decl.opaque, decl.span,
             )),
             Item::Fn(decl) if decl.name.text == "toText" => parts.push(format!(
                 "A|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",

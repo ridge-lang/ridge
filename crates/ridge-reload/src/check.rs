@@ -291,21 +291,9 @@ fn actor_state_verdict(
 ) -> Verdict {
     let old = state_pairs(old_state);
     let delta = field_delta(&old, &state_pairs(new_state));
-    if let Some((gone, came)) = delta.rename_shaped(&old) {
-        return Verdict::Incompatible {
-            reason: format!(
-                "actor `{name}` lost state `{gone}` and gained `{came}` of the same type; renames are not carried over, so `{came}` would start at its initial value and the change needs a restart"
-            ),
-        };
-    }
-    if !delta.retyped.is_empty() {
-        return Verdict::Incompatible {
-            reason: format!(
-                "actor `{name}` changed the type of state {}; that cannot be carried over, so the change needs a restart",
-                name_list(delta.retyped.iter().map(String::as_str))
-            ),
-        };
-    }
+    // An added field with no initial value cannot be filled whatever else
+    // changed, so it is reported first and the rename reason below can say
+    // the new fields start at their initial values.
     let without_initial: Vec<&str> = delta
         .added
         .iter()
@@ -317,6 +305,28 @@ fn actor_state_verdict(
             reason: format!(
                 "actor `{name}` gained state {} with no initial value, so the change needs a restart",
                 name_list(without_initial)
+            ),
+        };
+    }
+    if let Some((gone, came)) = delta.possible_renames(&old) {
+        let came_list = name_list(came.iter().map(String::as_str));
+        let start = if came.len() == 1 {
+            "would start at its initial value"
+        } else {
+            "would start at their initial values"
+        };
+        return Verdict::Incompatible {
+            reason: format!(
+                "actor `{name}` lost state {} and gained {came_list} of the same type; renames are not carried over, so {came_list} {start} and the change needs a restart",
+                name_list(gone.iter().map(String::as_str))
+            ),
+        };
+    }
+    if !delta.retyped.is_empty() {
+        return Verdict::Incompatible {
+            reason: format!(
+                "actor `{name}` changed the type of state {}; that cannot be carried over, so the change needs a restart",
+                name_list(delta.retyped.iter().map(String::as_str))
             ),
         };
     }
@@ -642,6 +652,33 @@ mod tests {
         assert_eq!(
             reason,
             "actor `Counter` lost state `count` and gained `total` of the same type; renames are not carried over, so `total` would start at its initial value and the change needs a restart"
+        );
+    }
+
+    #[test]
+    fn actor_rename_with_another_addition_still_incompatible() {
+        // `count` -> `total` plus a new `step`: two additions, so not exactly
+        // one-for-one, but `total` could still be `count` renamed. Guessing
+        // either way loses data, so it is refused.
+        let reason = incompatible_reason(actor_change(
+            &[("count", "Int", true)],
+            &[("total", "Int", true), ("step", "Int", true)],
+        ));
+        assert_eq!(
+            reason,
+            "actor `Counter` lost state `count` and gained `total`, `step` of the same type; renames are not carried over, so `total`, `step` would start at their initial values and the change needs a restart"
+        );
+    }
+
+    #[test]
+    fn actor_rename_shaped_without_initial_value_reports_the_missing_value() {
+        let reason = incompatible_reason(actor_change(
+            &[("count", "Int", true)],
+            &[("total", "Int", false)],
+        ));
+        assert_eq!(
+            reason,
+            "actor `Counter` gained state `total` with no initial value, so the change needs a restart"
         );
     }
 

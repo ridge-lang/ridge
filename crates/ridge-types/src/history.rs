@@ -78,6 +78,32 @@ impl FieldDelta {
         (gone_ty == new_ty).then(|| (gone.clone(), new_name.clone()))
     }
 
+    /// Every removed field that shares its type with some added field, and
+    /// every added field that shares its type with some removed field: the
+    /// pairs any of which could be a rename. `None` when there are none.
+    /// Wider than [`Self::rename_shaped`], so a rename made together with
+    /// other edits is still caught.
+    #[must_use]
+    pub fn possible_renames(&self, old: &[(String, String)]) -> Option<(Vec<String>, Vec<String>)> {
+        let removed_ty = |name: &String| old.iter().find(|(n, _)| n == name).map(|(_, t)| t);
+        let gone: Vec<String> = self
+            .removed
+            .iter()
+            .filter(|r| removed_ty(r).is_some_and(|t| self.added.iter().any(|(_, at)| at == t)))
+            .cloned()
+            .collect();
+        if gone.is_empty() {
+            return None;
+        }
+        let came: Vec<String> = self
+            .added
+            .iter()
+            .filter(|(_, at)| self.removed.iter().any(|r| removed_ty(r) == Some(at)))
+            .map(|(n, _)| n.clone())
+            .collect();
+        Some((gone, came))
+    }
+
     /// Whether a record value of the old shape can be converted with no
     /// user input: only removals, which drop the field.
     #[must_use]
@@ -159,6 +185,26 @@ mod tests {
         let d = field_delta(&old, &new);
         assert_eq!(d.rename_shaped(&old), None);
         assert_eq!(d.added, vec![("count".to_owned(), "Int".to_owned())]);
+    }
+
+    #[test]
+    fn possible_renames_catch_a_rename_made_with_other_edits() {
+        let old = shape(&[("count", "Int"), ("label", "Text")]);
+        let new = shape(&[("total", "Int"), ("step", "Int"), ("note", "Bool")]);
+        let d = field_delta(&old, &new);
+        assert_eq!(d.rename_shaped(&old), None);
+        assert_eq!(
+            d.possible_renames(&old),
+            Some((
+                vec!["count".to_owned()],
+                vec!["total".to_owned(), "step".to_owned()]
+            ))
+        );
+        let unrelated = field_delta(&shape(&[("label", "Text")]), &shape(&[("step", "Int")]));
+        assert_eq!(
+            unrelated.possible_renames(&shape(&[("label", "Text")])),
+            None
+        );
     }
 
     #[test]

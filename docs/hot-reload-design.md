@@ -370,7 +370,8 @@ term charge, not an exact process-heap measurement or a language-level limit.
 
 Record and actor migration are implemented through explicit history and checked
 structural changes. `ridge reload --check` classifies changes using the stored
-baseline and newly compiled program. It can offer migration scaffolds; an
+baseline and newly compiled program. Removed fields are dropped and added actor
+state starts at its initial value; a rename is never inferred, and an
 incompatible verdict requires a cold restart. Adding history does not imply that
 arbitrary old closures or values held outside the migrated state were rewritten.
 

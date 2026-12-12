@@ -278,40 +278,37 @@ type Result a e = | Ok a | Err e
 type List a = | Empty | Cons a (List a)     -- conceptual; List is built-in
 ```
 
-#### Versioned types and `migrate` sections
+#### Record shapes across a hot reload
 
-A record type may carry explicit version history so that values built by
-older code can be migrated after a hot reload. Every record shape has a
-content hash regardless — the compiler tags each constructed value with it
-— and the history makes two shapes of the same type relateable.
+Every record shape has a content hash, and every constructed record value
+carries the hash of the shape it was built with, so a value built by older
+code is recognisable anywhere it travels. The build records each type's
+previous shapes, oldest first, so two shapes of the same type can be
+related after a reload.
 
-- `@version(N)` pins the ordinal of the current shape. Without the
-  annotation the ordinal is assigned from the build's snapshot history
-  (first shape is `@1`).
-- A `do … end` section on the type declaration holds `migrate` hooks:
-  `migrate (old: User@N) -> User = body`, one per previous shape. The
-  body is an ordinary expression returning the new record, computed from
-  `old`'s fields. The `User@N` type form is legal only in `migrate`
-  signatures; anywhere else it is rejected with `P036`.
-- When a shape changes without a hook, the compiler derives a structural
-  migration where it can: renamed fields keep their values, removed
-  fields are dropped. A change that is neither hook-covered nor derivable
-  makes the reload rejected until a hook is supplied — `ridge reload
-  --check` prints the scaffold.
-- At runtime, a tagged value whose hash names an older shape is migrated
-  through the chain of edges — user hooks first, derived edges after —
+- When a record's shape changes, a reload converts values of the old shape
+  only where no information is needed that the old value does not have:
+  fields that were removed are dropped. Fields keep their values by name.
+- A change that adds a field, changes a field's type, or both removes one
+  field and adds another of the same type cannot be carried over. A rename
+  is never inferred: the removed field's value is not moved into the new
+  one. `ridge reload --check` reports such a change as `incompatible`, with
+  a reason that names the fields, and the reload is refused; restarting the
+  program applies it.
+- At runtime, a tagged value whose hash names an older shape is converted
   when it reaches a receiver, so a message that sat in an actor's mailbox
-  across the upgrade arrives in the current shape. A value with no
-  applicable edge is reported and dropped, never delivered. The report has
-  three modes: `loud` (default; human-readable, dev), `silent`, and
-  `structured` (one JSON audit line per drop; `ridge reload --node`
-  switches the node to it on apply).
+  across the upgrade arrives in the current shape, even across several
+  upgrades. A value with no applicable conversion is reported and dropped,
+  never delivered. The report has three modes: `loud` (default;
+  human-readable, dev), `silent`, and `structured` (one JSON audit line per
+  drop; `ridge reload --node` switches the node to it on apply).
 
 ```ridge
-type User @version(2) = { name: Text, email: Text } do
-    migrate (old: User@1) -> User =
-        User { name = old.name, email = "unknown" }
-end
+-- Before the reload
+pub type User = { name: Text, email: Text, nickname: Text }
+
+-- After: reloads, and a User built by the old code arrives without `nickname`
+pub type User = { name: Text, email: Text }
 ```
 
 ### 3.6. Pattern matching
@@ -733,31 +730,29 @@ actor Watcher =
         deaths <- deaths + 1
 ```
 
-#### §3.9.x. migrate members
+#### §3.9.x. Actor state across a hot reload
 
-An actor may declare `migrate` members — hand-written state migrations
-that run when a hot reload changes the actor's state shape (see
-§3.5 "Versioned types" for the shared versioning model).
+When a reload changes an actor's state fields, the running actor keeps its
+state where that needs no information the old state does not have (see
+§3.5 "Record shapes across a hot reload" for the shared model).
 
-- Syntax: `migrate (old: ActorName@N) -> ActorName = body`, where `N` is
-  the ordinal of a previous state shape. The `Name@N` form is legal only
-  in `migrate` signatures (`P036` anywhere else).
-- The body is an ordinary expression returning the new state as a record
-  literal, typically computed from `old`'s fields.
-- When a reload changes the state shape and a `migrate` member exists,
-  the running actor's state passes through it instead of the mechanical
-  default fill — the hook takes precedence over the generated migration.
-- `ridge reload --check` reports `migrate-hook` for a change the source
-  already covers, and prints a `migrate` scaffold (with `???` holes) for
-  one it does not.
+- A state field that was removed is dropped.
+- A state field that was added starts at its declared initial value. An
+  added field with no initial value cannot be filled, so the reload is
+  refused.
+- A field whose type changed, or a change that removes one field and adds
+  another of the same type, is refused with a reason. A rename is never
+  inferred: the old field's value is not moved into the new one.
+- `ridge reload --check` reports each change as `compatible`,
+  `auto-migrate` (with what is dropped and what starts at its initial
+  value) or `incompatible` (with the reason). In `ridge run --reload` a
+  refused change leaves the program running its current code and offers a
+  restart.
 
 ```ridge
 actor Counter =
     state count: Int = 0
-    state step: Int = 0
-
-    migrate (old: Counter@1) -> Counter =
-        { count = old.count, step = 1 }
+    state step: Int = 1          -- added: running counters start with step = 1
 
     on io tick =
         count <- count + step

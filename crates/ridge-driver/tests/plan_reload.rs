@@ -49,27 +49,10 @@ fn additive_state_field_produces_manifest_with_actor_entry() {
     assert!(manifest.modules.iter().any(|m| m.ends_with("_counter")));
     let actor = manifest.actors.first().expect("actor entry");
     assert!(actor.beam.ends_with("_counter"));
-    assert!(actor.renames.is_empty());
     // The manifest file was written next to the snapshot.
     let written =
         std::fs::read_to_string(manifest_path_for(&ws.path, "debug")).expect("manifest file");
     assert!(written.contains("\"base_vsn\""));
-}
-
-#[test]
-fn renamed_state_field_produces_rename_instruction() {
-    let ws = common::make_counter_workspace();
-    let plan = plan_after_edit(&ws, |src| {
-        src.replace("state count: Int = 0", "state total: Int = 0")
-            .replace("count <- count + 1", "total <- total + 1")
-            .replace("        count\n", "        total\n")
-    });
-    let manifest = plan.manifest.expect("pure rename must be reloadable");
-    let actor = manifest.actors.first().expect("actor entry");
-    assert_eq!(
-        actor.renames,
-        vec![["count".to_string(), "total".to_string()]]
-    );
 }
 
 #[test]

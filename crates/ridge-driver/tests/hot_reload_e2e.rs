@@ -318,36 +318,6 @@ fn reload_migrates_added_state_field_with_default() {
 }
 
 #[test]
-fn reload_migrates_renamed_state_field() {
-    if !otp_available() {
-        eprintln!("erl/erlc not on PATH — skipping reload_migrates_renamed_state_field");
-        return;
-    }
-    let ws = common::make_counter_workspace();
-    let node = boot_v1(&ws, "");
-    apply_edit(&node, &ws, |src| {
-        src.replace("state count: Int = 0", "state total: Int = 0")
-            .replace("count <- count + 1", "total <- total + 1")
-            .replace("        count\n", "        total\n")
-    });
-    let out = join(node);
-    assert!(out.contains("APPLY={ok,#{"), "apply must succeed: {out}");
-    assert!(
-        out.contains("actors_migrated => 1"),
-        "one actor migrated: {out}"
-    );
-    assert!(
-        out.contains("total => 2"),
-        "renamed field kept its value: {out}"
-    );
-    assert!(
-        !out.contains("count =>"),
-        "old field name is gone from the state: {out}"
-    );
-    assert!(out.contains("ASK=2"), "new code serves requests: {out}");
-}
-
-#[test]
 fn reload_rejects_base_vsn_mismatch() {
     if !otp_available() {
         eprintln!("erl/erlc not on PATH — skipping reload_rejects_base_vsn_mismatch");
@@ -1657,6 +1627,9 @@ fn reload_bundle_preflight_and_atomic_commit() {
         "malformed_actor",
         "unknown_actor",
         "malformed_rename",
+        "rename_requested",
+        "hook_requested",
+        "format_three",
         "duplicate_actor",
         "on_load",
         "not_purged",

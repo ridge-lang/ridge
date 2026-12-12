@@ -3470,29 +3470,22 @@ stop_handle(Handle) ->
 %% apply_code_change/2 — code_change helper every generated actor delegates to.
 %%
 %% Extra = {ridge_migrate, Instr} transforms the state map per the code
-%% loader's instructions: apply renames, fill added fields from the NEW
-%% module's defaults, then drop keys that no longer exist. The private
+%% loader's instructions: fill added fields from the NEW module's defaults,
+%% then drop keys that no longer exist. The private
 %% ridge_refresh_collections step follows schema migration and updates
 %% retained indexes, including those inside shape-current records.
 %% Other Extra values preserve the running state.
 apply_code_change(State, {ridge_migrate, Instr}) when is_map(State), is_map(Instr) ->
     try
-        Renames  = maps:get(renames, Instr, []),
         Added    = maps:get(added, Instr, []),
         Fields   = maps:get(fields, Instr, []),
         Defaults = maps:get(defaults, Instr, #{}),
-        S1 = lists:foldl(fun({From, To}, Acc) ->
-                case maps:take(From, Acc) of
-                    {V, Acc1} -> maps:put(To, V, Acc1);
-                    error -> Acc
-                end
-            end, State, Renames),
         S2 = lists:foldl(fun(F, Acc) ->
                 case maps:is_key(F, Acc) of
                     true  -> Acc;
                     false -> maps:put(F, maps:get(F, Defaults), Acc)
                 end
-            end, S1, Added),
+            end, State, Added),
         S3 = case Fields of
             [] -> S2;
             _  -> maps:with(Fields, S2)

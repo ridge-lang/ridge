@@ -71,6 +71,15 @@ run(Case) ->
                           preflight, {actor_not_in_modules, <<"absent">>}};
         malformed_rename -> {Mf#{<<"actors">> => [#{<<"beam">> => AN,
             <<"renames">> => [malformed]}]}, Bins, Opts, preflight, {invalid_field, renames, AN}};
+        %% Renames and hook dispatch were removed: an older manifest asking
+        %% for either is refused before anything is suspended or loaded.
+        rename_requested -> {Mf#{<<"actors">> => [#{<<"beam">> => AN,
+            <<"renames">> => [[<<"count">>, <<"total">>]]}]}, Bins, Opts,
+            preflight, {unsupported_field, renames, AN}};
+        hook_requested -> {Mf#{<<"actors">> => [#{<<"beam">> => AN, <<"renames">> => [],
+            <<"migrate_hook">> => true}]}, Bins, Opts,
+            preflight, {unsupported_field, migrate_hook, AN}};
+        format_three -> {Mf#{<<"format">> => 3}, Bins, Opts, ok, ok};
         duplicate_actor ->
             Entry = #{<<"beam">> => AN, <<"renames">> => []},
             {Mf#{<<"actors">> => [Entry, Entry]}, Bins, Opts,

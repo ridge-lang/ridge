@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use ridge_codegen_erl::module::beam_name_for_fqn;
 use ridge_diagnostics::Severity;
 use ridge_reload::diff::{diff, ChangeSet, ModuleChange, SymbolChange};
-use ridge_reload::scaffold::{self, FieldAction};
 use ridge_reload::snapshot::extract_snapshot;
 use ridge_resolve::{ModuleId, ResolvedWorkspace};
 use rustc_hash::FxHasher;
@@ -110,18 +109,19 @@ pub fn reload_check(
 
 /// Version of the upgrade manifest format written by [`plan_reload`].
 ///
-/// Format 2 adds `migrate_hook`, `old_state_hash`, and `new_state_hash` to
-/// actor entries. The production loader accepts formats 1 and 2 (and the
-/// original omitted field); older actor entries load through key defaults.
-pub const UPGRADE_MANIFEST_FORMAT: u32 = 2;
+/// Format 2 added `old_state_hash` and `new_state_hash` to actor entries.
+/// Format 3 drops the per-actor `renames` and `migrate_hook` keys: field
+/// renames are no longer inferred and user migrate hooks no longer exist.
+/// The production loader accepts formats 1 to 3 (and the original omitted
+/// field) and refuses an older manifest that still asks for a rename or a
+/// hook.
+pub const UPGRADE_MANIFEST_FORMAT: u32 = 3;
 
 /// Per-actor migration instructions carried by the upgrade manifest.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ActorMigration {
     /// Target module name of the actor (`<parent>_<actor_lowercase>`).
     pub beam: String,
-    /// `[from, to]` state-field renames, from the rename heuristic.
-    pub renames: Vec<[String; 2]>,
     /// State shape hash of the OLD build (the FROM edge key the generated
     /// `code_change` clause matches). Narrowed to the signed two's-complement
     /// representation the runtime tags carry, so the JSON value round-trips
@@ -321,29 +321,14 @@ fn actor_migrations(
             continue;
         };
         for s in symbols {
-            let SymbolChange::ActorStateChanged {
-                name,
-                old_state,
-                new_state,
-                ..
-            } = s
-            else {
+            let SymbolChange::ActorStateChanged { name, .. } = s else {
                 continue;
             };
-            let plan = scaffold::state_plan(old_state, new_state);
-            let renames = plan
-                .iter()
-                .filter_map(|a| match a {
-                    FieldAction::Rename { from, to } => Some([from.clone(), to.clone()]),
-                    _ => None,
-                })
-                .collect();
             let (old_hash, new_hash) = actor_hash_info(old_snapshot, new_snapshot, fqn, name);
             if let Some(id) = id_of.get(fqn.as_str()) {
                 if let Ok(beam) = beam_name_for_fqn(fqn, *id) {
                     out.push(ActorMigration {
                         beam: format!("{beam}_{}", name.to_lowercase()),
-                        renames,
                         old_state_hash: old_hash,
                         new_state_hash: new_hash,
                     });

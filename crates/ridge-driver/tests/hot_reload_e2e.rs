@@ -259,6 +259,69 @@ fn join(mut node: ReloadNode) -> String {
 }
 
 #[test]
+fn reload_preserves_retained_function_or_rejects_changed_constraints() {
+    if !otp_available() {
+        eprintln!("erl/erlc missing, skipping retained function reload");
+        return;
+    }
+    let ws = common::make_workspace(
+        "Counter",
+        r#"import demo.Lib as Lib
+
+pub fn label () -> Text = "counter"
+
+actor Counter =
+    state count: Int = 0
+    state h: fn Int -> Int = Lib.ident
+
+    on tick =
+        count <- count + 1
+
+    on count () -> Int =
+        h count
+"#,
+    );
+    let lib = ws.path.join("apps/demo/src/Lib.ridge");
+    std::fs::write(&lib, "pub fn ident (x: a) -> a = x\n").unwrap();
+    let node = boot_v1(&ws, "");
+    let plan = |source: &str| {
+        std::fs::write(&lib, source).unwrap();
+        let build =
+            compile_workspace(CompileOptions::new(ws.path.clone()).with_emit(EmitArtefacts::Beam))
+                .unwrap();
+        assert!(
+            !build
+                .diagnostics
+                .iter()
+                .any(|d| matches!(d.severity, ridge_diagnostics::Severity::Error)),
+            "{:?}",
+            build.diagnostics
+        );
+        plan_reload(
+            &node.old_snapshot,
+            CheckOptions::new(ws.path.clone()),
+            &node.manifest_path,
+        )
+        .unwrap()
+    };
+    // A rejected candidate must never wake the running node's manifest poll.
+    let rejected = plan("pub fn ident (x: a) -> a where ToText a = x\n");
+    assert!(rejected.manifest.is_none(), "{:?}", rejected.report);
+    assert!(!node.manifest_path.exists());
+    assert!(rejected.report.verdicts.iter().any(|row| row.module == "demo.Lib"
+        && row.symbol == "ident"
+        && matches!(&row.verdict, ridge_reload::check::Verdict::Incompatible { reason } if reason.contains("constraints changed"))));
+
+    let accepted = plan("pub fn ident (x: b) -> b =\n    let y = x\n    y\n");
+    assert!(accepted.manifest.is_some(), "{:?}", accepted.report);
+    let out = join(node);
+    assert!(
+        out.contains("APPLY={ok,#{") && out.contains("ASK=2"),
+        "{out}"
+    );
+}
+
+#[test]
 fn reload_preserves_state_on_body_change() {
     if !otp_available() {
         eprintln!("erl/erlc not on PATH — skipping reload_preserves_state_on_body_change");

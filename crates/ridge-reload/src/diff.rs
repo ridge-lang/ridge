@@ -46,6 +46,8 @@ pub enum SymbolChange {
         old: String,
         new: String,
     },
+    /// The implicit arguments changed or one side lacks evidence.
+    FnConstraintsChanged { name: String, unknown: bool },
     /// Same fn and signature, different capability bits.
     FnCapsChanged {
         name: String,
@@ -177,10 +179,12 @@ fn diff_symbol_pair(
             SymbolSnapshot::Fn {
                 signature: os,
                 caps_bits: ob,
+                constraints: oc,
             },
             SymbolSnapshot::Fn {
                 signature: ns,
                 caps_bits: nb,
+                constraints: nc,
             },
         ) => {
             if os != ns {
@@ -188,6 +192,11 @@ fn diff_symbol_pair(
                     name: name.to_string(),
                     old: os.clone(),
                     new: ns.clone(),
+                });
+            } else if oc.is_none() || oc != nc {
+                out.push(SymbolChange::FnConstraintsChanged {
+                    name: name.to_string(),
+                    unknown: oc.is_none() || nc.is_none(),
                 });
             } else if ob != nb {
                 out.push(SymbolChange::FnCapsChanged {
@@ -352,6 +361,7 @@ mod tests {
         SymbolSnapshot::Fn {
             signature: sig.to_string(),
             caps_bits: bits,
+            constraints: Some(vec![]),
         }
     }
 

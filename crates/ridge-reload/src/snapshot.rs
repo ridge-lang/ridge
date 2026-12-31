@@ -16,7 +16,7 @@ use ridge_types::history::{VersionEntry, VersionHistory};
 /// Older formats are still READ — missing history deserializes as empty —
 /// but only [`SNAPSHOT_FORMAT`] is written. Formats NEWER than this are
 /// rejected by the driver.
-pub const SNAPSHOT_FORMAT: u32 = 3;
+pub const SNAPSHOT_FORMAT: u32 = 4;
 
 /// The public surface of one compiled workspace.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -43,8 +43,15 @@ pub struct ModuleSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SymbolSnapshot {
-    /// A function: rendered signature plus inferred capability bits.
-    Fn { signature: String, caps_bits: u16 },
+    /// A function's explicit type, effects and ordered implicit arguments.
+    Fn {
+        signature: String,
+        caps_bits: u16,
+        /// Older snapshots lack this evidence. An empty list proves there
+        /// are no constraints, whereas a missing list proves nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        constraints: Option<Vec<ConstraintSnap>>,
+    },
     /// A constant: rendered type.
     Const { signature: String },
     /// A record type with its layout version and declared fields.
@@ -81,6 +88,45 @@ pub enum SymbolSnapshot {
         #[serde(default)]
         history: Vec<VersionSnap>,
     },
+}
+
+/// Stable across class allocation and type variable renaming.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ConstraintSnap {
+    /// Fully qualified declaring module, absent for prelude classes.
+    pub module: Option<String>,
+    /// Class name within the declaring module.
+    pub class: String,
+    /// Index of each class argument in the scheme's quantified variables.
+    pub arguments: Vec<usize>,
+}
+
+fn constraint_snapshot(
+    scheme: &ridge_types::Scheme,
+    typed: &TypedWorkspace,
+    modules: &[String],
+) -> Option<Vec<ConstraintSnap>> {
+    scheme
+        .constraints
+        .iter()
+        .map(|constraint| {
+            let class = typed.class_table.get(constraint.class)?;
+            let module = match class.def_module {
+                Some(id) => Some(modules.get(id as usize)?.clone()),
+                None => None,
+            };
+            let arguments = constraint
+                .tys
+                .iter()
+                .map(|ty| scheme.vars.iter().position(|var| var == ty))
+                .collect::<Option<Vec<_>>>()?;
+            Some(ConstraintSnap {
+                module,
+                class: class.name.clone(),
+                arguments,
+            })
+        })
+        .collect()
 }
 
 /// One recorded version of a record's or actor state's shape.
@@ -173,13 +219,15 @@ pub fn extract_snapshot(
             }
             let snap = match &entry.kind {
                 SymbolKind::Fn { caps } => {
-                    let signature = schemes
-                        .get(&entry.name)
-                        .map_or_else(|| "?".to_string(), |s| render_scheme(&ctx, s));
+                    let scheme = schemes.get(&entry.name);
+                    let signature =
+                        scheme.map_or_else(|| "?".to_string(), |s| render_scheme(&ctx, s));
                     let caps_bits = fn_caps_bits(ast, &entry.name, caps, tmod);
                     SymbolSnapshot::Fn {
                         signature,
                         caps_bits,
+                        constraints: scheme
+                            .and_then(|s| constraint_snapshot(s, typed, &module_fqns)),
                     }
                 }
                 SymbolKind::Const => {
@@ -617,6 +665,42 @@ pub actor Counter =
     }
 
     #[test]
+    fn snapshot_preserves_constraint_order_owner_and_argument_positions() {
+        let snap = snapshot_of(
+            "pub class Local a =\n    local (x: a) -> Int\n\npub fn pick (x: a) (y: b) -> a where Local b, ToText a = x\n",
+        );
+        let SymbolSnapshot::Fn {
+            signature,
+            constraints,
+            ..
+        } = &snap.modules["demo.main"].symbols["pick"]
+        else {
+            panic!("expected a function");
+        };
+        // The retained scheme, rather than the spelling of the where clause,
+        // determines both the implicit parameter order and variable indices.
+        assert_eq!(signature, "fn(b, a) -> b");
+        assert_eq!(
+            constraints.as_deref(),
+            Some(
+                [
+                    ConstraintSnap {
+                        module: None,
+                        class: "ToText".into(),
+                        arguments: vec![1]
+                    },
+                    ConstraintSnap {
+                        module: Some("demo.main".into()),
+                        class: "Local".into(),
+                        arguments: vec![0]
+                    },
+                ]
+                .as_slice()
+            )
+        );
+    }
+
+    #[test]
     fn snapshot_json_roundtrip() {
         let mut symbols = BTreeMap::new();
         symbols.insert(
@@ -624,6 +708,7 @@ pub actor Counter =
             SymbolSnapshot::Fn {
                 signature: "fn() -> Int".to_string(),
                 caps_bits: 0,
+                constraints: Some(vec![]),
             },
         );
         symbols.insert(

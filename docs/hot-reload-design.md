@@ -380,6 +380,13 @@ arbitrary old closures or values held outside the migrated state were rewritten.
 Compilation checks the candidate program's capabilities, while reload planning
 compares its exported contract with the baseline. Changing a public return type
 or capability contract cannot be treated as a harmless module-body replacement.
+Snapshot format 4 records the ordered class constraints of each exported
+function, including the defining module and the position of each type argument.
+Adding, removing, replacing or reordering constraints requires a restart.
+Renaming a type variable alone preserves the contract. Older snapshots remain
+readable for type history. When a function being compared lacks constraint
+information, rebuild and restart the running application before reloading.
+
 The extended verification of historical type resolution, constrained callable
 schemes, opaque types, removed modules, retained values and editor history is
 tracked in [the compatibility matrix](https://github.com/ridge-lang/ridge/issues/734).

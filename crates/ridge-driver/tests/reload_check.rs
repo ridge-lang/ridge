@@ -65,6 +65,53 @@ fn missing_snapshot_is_a_clear_error() {
 }
 
 #[test]
+fn reload_checks_ordered_function_constraints() {
+    let tw = common::make_workspace("main", "pub fn ident (x: a) -> a where ToText a = x\n");
+    let diagnostics = compile(&tw);
+    assert!(
+        !diagnostics
+            .iter()
+            .any(|d| matches!(d.severity, ridge_diagnostics::Severity::Error)),
+        "{diagnostics:?}"
+    );
+    let snapshot = snapshot_path_for(&tw.path, "debug");
+    for (source, compatible) in [
+        ("pub fn ident (x: b) -> b where ToText b = x\n", true),
+        ("pub fn ident (x: a) -> a = x\n", false),
+        ("pub fn ident (x: a) -> a where Eq a = x\n", false),
+    ] {
+        common::write_file(&tw.path, "apps/demo/src/main.ridge", source);
+        let report = reload_check(CheckOptions::new(tw.path.clone()), &snapshot).unwrap();
+        assert_eq!(report.is_reloadable(), compatible, "{source} {report:?}");
+        if !compatible {
+            assert!(
+                matches!(&report.verdicts[0].verdict, Verdict::Incompatible {reason} if reason.contains("constraints changed"))
+            );
+        }
+    }
+}
+
+#[test]
+fn legacy_function_without_constraint_evidence_requires_restart() {
+    let tw = common::make_workspace("main", "pub fn ident (x: a) -> a = x\n");
+    compile(&tw);
+    let snapshot = snapshot_path_for(&tw.path, "debug");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
+    value["format"] = serde_json::json!(3);
+    let symbol = value["modules"]["demo.main"]["symbols"]["ident"]
+        .as_object_mut()
+        .unwrap();
+    assert_eq!(symbol.remove("constraints"), Some(serde_json::json!([])));
+    std::fs::write(&snapshot, serde_json::to_vec(&value).unwrap()).unwrap();
+    let report = reload_check(CheckOptions::new(tw.path), &snapshot).unwrap();
+    assert!(!report.is_reloadable());
+    assert!(
+        matches!(&report.verdicts[0].verdict, Verdict::Incompatible {reason} if reason.contains("rebuild and restart"))
+    );
+}
+
+#[test]
 fn older_snapshot_format_is_accepted_as_no_history() {
     let tw = common::make_workspace("main", "pub fn answer () -> Int = 42\n");
     compile(&tw);

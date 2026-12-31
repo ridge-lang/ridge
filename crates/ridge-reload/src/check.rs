@@ -94,6 +94,7 @@ fn change_name(c: &SymbolChange) -> &str {
         SymbolChange::Added { name }
         | SymbolChange::Removed { name, .. }
         | SymbolChange::FnSignatureChanged { name, .. }
+        | SymbolChange::FnConstraintsChanged { name, .. }
         | SymbolChange::FnCapsChanged { name, .. }
         | SymbolChange::ConstChanged { name, .. }
         | SymbolChange::RecordShapeChanged { name, .. }
@@ -114,6 +115,13 @@ fn classify(c: &SymbolChange) -> Verdict {
         },
         SymbolChange::FnSignatureChanged { old, new, .. } => Verdict::Incompatible {
             reason: format!("signature changed ({old} -> {new})"),
+        },
+        SymbolChange::FnConstraintsChanged { unknown, .. } => Verdict::Incompatible {
+            reason: if *unknown {
+                "function constraints unavailable in snapshot, rebuild and restart".to_string()
+            } else {
+                "function constraints changed, restart required".to_string()
+            },
         },
         SymbolChange::FnCapsChanged {
             old_bits, new_bits, ..

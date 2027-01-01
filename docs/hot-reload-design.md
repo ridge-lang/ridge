@@ -375,6 +375,12 @@ state starts at its initial value; a rename is never inferred, and an
 incompatible verdict requires a cold restart. Adding history does not imply that
 arbitrary old closures or values held outside the migrated state were rewritten.
 
+Adding a variant to an existing union requires a cold restart, including for
+opaque unions. A closure saved before the reload can still run an exhaustive
+match over the old variants. Recompiling its module does not replace that
+closure. The check applies even if the new code does not yet construct the
+variant. Introducing a separate union does not change the existing one.
+
 ### Capability re-checking and Type-compatibility
 
 Compilation checks the candidate program's capabilities, while reload planning

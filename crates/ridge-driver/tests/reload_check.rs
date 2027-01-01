@@ -47,6 +47,43 @@ fn snapshot_written_by_compile_and_reload_check_runs() {
 }
 
 #[test]
+fn reload_rejects_new_variants_of_existing_unions() {
+    for declaration in ["pub type Token", "pub opaque type Token", "type Token"] {
+        let original = format!("{declaration} = Wrap Int | Empty\n");
+        let tw = common::make_workspace("main", &original);
+        let diagnostics = compile(&tw);
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|d| matches!(d.severity, ridge_diagnostics::Severity::Error)),
+            "{declaration}: {diagnostics:?}"
+        );
+        let snapshot = snapshot_path_for(&tw.path, "debug");
+        // A separate union cannot introduce a new case for an existing match.
+        common::write_file(
+            &tw.path,
+            "apps/demo/src/main.ridge",
+            &format!("{original}pub type Other = More | NoneOfThese\n"),
+        );
+        let separate = reload_check(CheckOptions::new(tw.path.clone()), &snapshot).unwrap();
+        assert!(separate.is_reloadable(), "{declaration}: {separate:?}");
+        common::write_file(
+            &tw.path,
+            "apps/demo/src/main.ridge",
+            &format!("{declaration} = Wrap Int | Empty | More\n"),
+        );
+        let report = reload_check(CheckOptions::new(tw.path.clone()), &snapshot).unwrap();
+        assert!(!report.is_reloadable(), "{declaration}: {report:?}");
+        assert!(
+            report.verdicts.iter().any(|row| row.symbol == "Token"
+                && matches!(&row.verdict, Verdict::Incompatible { reason }
+                if reason.contains("More") && reason.contains("restart"))),
+            "{declaration}: {report:?}"
+        );
+    }
+}
+
+#[test]
 fn missing_snapshot_is_a_clear_error() {
     let tw = common::make_workspace("main", "pub fn answer () -> Int = 42\n");
     let snapshot = snapshot_path_for(&tw.path, "debug");

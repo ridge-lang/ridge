@@ -258,6 +258,95 @@ fn join(mut node: ReloadNode) -> String {
     stdout
 }
 
+fn plan_lib_edit(ws: &common::TempWorkspace, node: &ReloadNode, source: &str) -> ReloadPlan {
+    std::fs::write(ws.path.join("apps/demo/src/Lib.ridge"), source).unwrap();
+    let build =
+        compile_workspace(CompileOptions::new(ws.path.clone()).with_emit(EmitArtefacts::Beam))
+            .unwrap();
+    assert!(
+        !build
+            .diagnostics
+            .iter()
+            .any(|d| matches!(d.severity, ridge_diagnostics::Severity::Error)),
+        "{:?}",
+        build.diagnostics
+    );
+    plan_reload(
+        &node.old_snapshot,
+        CheckOptions::new(ws.path.clone()),
+        &node.manifest_path,
+    )
+    .unwrap()
+}
+
+#[test]
+fn reload_rejects_new_variant_before_it_reaches_a_retained_match() {
+    if !otp_available() {
+        eprintln!("erl/erlc missing, skipping retained match reload");
+        return;
+    }
+    let ws = common::make_workspace(
+        "Counter",
+        r#"import demo.Lib as Lib (Token)
+
+pub fn label () -> Text = "counter"
+
+actor Counter =
+    state h: fn Token -> Int = Lib.reader 0
+    state ticks: Int = 0
+
+    on tick =
+        ticks <- ticks + 1
+
+    on count () -> Int =
+        h (Lib.make ticks)
+
+    on fresh () -> Int =
+        let g = Lib.reader 0
+        g (Lib.make ticks)
+"#,
+    );
+    let old = r"pub opaque type Token = Wrap Int | Empty
+
+pub fn make (n: Int) -> Token = Wrap n
+
+pub fn reader (base: Int) -> (fn Token -> Int) =
+    fn v ->
+        match v
+            Wrap x -> x + base
+            Empty -> base
+";
+    std::fs::write(ws.path.join("apps/demo/src/Lib.ridge"), old).unwrap();
+    let node = boot_v1(
+        &ws,
+        r#"io:format("FRESH=~p ALIVE=~p~n", [ridge_rt:ask(H, {fresh}, 5000), is_process_alive(Pid)]),"#,
+    );
+    let expanded = old
+        .replace("| Empty", "| Empty | More")
+        .replace("= Wrap n", "= More")
+        .replace(
+            "Empty -> base",
+            "Empty -> base\n            More -> base + 20",
+        );
+    let rejected = plan_lib_edit(&ws, &node, &expanded);
+    assert!(rejected.manifest.is_none(), "{:?}", rejected.report);
+    assert!(!node.manifest_path.exists());
+    assert!(rejected.report.verdicts.iter().any(|row| row.module == "demo.Lib"
+        && row.symbol == "Token"
+        && matches!(&row.verdict, ridge_reload::check::Verdict::Incompatible { reason } if reason.contains("More"))));
+
+    // Both readers must see the new producer while the old closure stays alive.
+    let accepted = plan_lib_edit(&ws, &node, &old.replace("= Wrap n", "= Wrap (n + 10)"));
+    assert!(accepted.manifest.is_some(), "{:?}", accepted.report);
+    let out = join(node);
+    assert!(
+        out.contains("APPLY={ok,#{")
+            && out.lines().any(|line| line == "ASK=12")
+            && out.contains("FRESH=12 ALIVE=true"),
+        "{out}"
+    );
+}
+
 #[test]
 fn reload_preserves_retained_function_or_rejects_changed_constraints() {
     if !otp_available() {
@@ -284,26 +373,7 @@ actor Counter =
     let lib = ws.path.join("apps/demo/src/Lib.ridge");
     std::fs::write(&lib, "pub fn ident (x: a) -> a = x\n").unwrap();
     let node = boot_v1(&ws, "");
-    let plan = |source: &str| {
-        std::fs::write(&lib, source).unwrap();
-        let build =
-            compile_workspace(CompileOptions::new(ws.path.clone()).with_emit(EmitArtefacts::Beam))
-                .unwrap();
-        assert!(
-            !build
-                .diagnostics
-                .iter()
-                .any(|d| matches!(d.severity, ridge_diagnostics::Severity::Error)),
-            "{:?}",
-            build.diagnostics
-        );
-        plan_reload(
-            &node.old_snapshot,
-            CheckOptions::new(ws.path.clone()),
-            &node.manifest_path,
-        )
-        .unwrap()
-    };
+    let plan = |source: &str| plan_lib_edit(&ws, &node, source);
     // A rejected candidate must never wake the running node's manifest poll.
     let rejected = plan("pub fn ident (x: a) -> a where ToText a = x\n");
     assert!(rejected.manifest.is_none(), "{:?}", rejected.report);

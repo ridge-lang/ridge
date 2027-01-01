@@ -144,6 +144,8 @@ fn classify(c: &SymbolChange) -> Verdict {
             ..
         } => record_shape_verdict(name, old_fields, new_fields),
         SymbolChange::UnionVariantsChanged {
+            name,
+            added,
             removed,
             payload_changed,
             ..
@@ -160,9 +162,17 @@ fn classify(c: &SymbolChange) -> Verdict {
                         payload_changed.join(", ")
                     ),
                 }
+            } else if !added.is_empty() {
+                // Recompiling dependents cannot update an exhaustive match
+                // inside a closure retained from the previous version.
+                let names: Vec<&str> = added.iter().map(|v| v.name.as_str()).collect();
+                Verdict::Incompatible {
+                    reason: format!(
+                        "new variants in union `{name}` ({}): restart required because older functions may not handle them",
+                        names.join(", ")
+                    ),
+                }
             } else {
-                // Pure append: the reverse-dependency closure recompiles and
-                // the workspace typechecks clean, so every match is safe.
                 Verdict::Compatible
             }
         }
@@ -541,15 +551,22 @@ mod tests {
     // ── unions ──────────────────────────────────────────────────────────
 
     #[test]
-    fn union_append_compatible() {
+    fn union_append_requires_restart_for_retained_matches() {
         let v = only(&cs(vec![SymbolChange::UnionVariantsChanged {
             name: "E".to_string(),
             old_version: 1,
-            added: variants(&[("D", "")]),
+            added: variants(&[("Extra", ""), ("More", "Int")]),
             removed: vec![],
             payload_changed: vec![],
         }]));
-        assert_eq!(v, Verdict::Compatible);
+        match v {
+            Verdict::Incompatible { reason } => {
+                assert!(reason.contains("`E`"), "{reason}");
+                assert!(reason.contains("Extra, More"), "{reason}");
+                assert!(reason.contains("restart"), "{reason}");
+            }
+            other => panic!("expected Incompatible, got {other:?}"),
+        }
     }
 
     #[test]
